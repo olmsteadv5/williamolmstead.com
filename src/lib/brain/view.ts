@@ -64,19 +64,10 @@ export function camera(yaw: number, pitch: number) {
 const axis = (mode: Mode): Vec3 =>
 	mode === 'sag' ? [1, 0, 0] : mode === 'cor' ? [0, 1, 0] : [0, 0, 1];
 
-// k in [0,1]: 0 = uncut, 1 = cut all the way through. tilt, when set, replaces the mode's normal
-export function cutPlane(
-	mode: Mode,
-	cam: ReturnType<typeof camera>,
-	half: Vec3,
-	k: number,
-	tilt: Vec3 | null = null
-) {
+// k in [0,1]: 0 = uncut, 1 = cut all the way through
+export function cutPlane(mode: Mode, cam: ReturnType<typeof camera>, half: Vec3, k: number) {
 	let n: Vec3;
-	if (tilt) {
-		const s = dot(tilt, cam.c) >= 0 ? 1 : -1;
-		n = [tilt[0] * s, tilt[1] * s, tilt[2] * s];
-	} else if (mode === 'view') n = cam.c;
+	if (mode === 'view') n = cam.c;
 	else {
 		const a = axis(mode);
 		// flip so the cut always peels toward the viewer
@@ -87,14 +78,7 @@ export function cutPlane(
 	return { n, ext, d: ext * (1 - 2 * k) };
 }
 
-export function readout(
-	mode: Mode,
-	v: Volume,
-	plane: ReturnType<typeof cutPlane>,
-	k: number,
-	tilted = false
-) {
-	if (tilted) return { name: 'Tilted cut', detail: `${Math.round(k * 100)}% deep` };
+export function readout(mode: Mode, v: Volume, plane: ReturnType<typeof cutPlane>, k: number) {
 	const name = modes.find((m) => m.id === mode)!.name;
 	if (k <= 0.001) return { name, detail: 'uncut' };
 	if (mode === 'view') return { name, detail: `${Math.round(k * 100)}% deep` };
@@ -107,18 +91,6 @@ export function readout(
 		name,
 		detail: `${'xyz'[i]} = ${sign}${Math.abs(mm)} mm · slice ${slice} of ${v.dims[i]}`
 	};
-}
-
-// rotate v around a unit axis
-export function rotate(v: Vec3, axis: Vec3, ang: number): Vec3 {
-	const c = Math.cos(ang);
-	const s = Math.sin(ang);
-	const d = dot(axis, v) * (1 - c);
-	return [
-		v[0] * c + (axis[1] * v[2] - axis[2] * v[1]) * s + axis[0] * d,
-		v[1] * c + (axis[2] * v[0] - axis[0] * v[2]) * s + axis[1] * d,
-		v[2] * c + (axis[0] * v[1] - axis[1] * v[0]) * s + axis[2] * d
-	];
 }
 
 const tissueAt = (v: Volume, p: number[]) => {

@@ -15,7 +15,6 @@
 		cutPlane,
 		loadVolume,
 		pick,
-		rotate,
 		tissuePoints,
 		keptFraction,
 		type Vec3,
@@ -59,7 +58,6 @@
 	const FOLLOW_YAW = 22; // degrees the brain turns toward the cursor, edge to edge
 	const FOLLOW_PITCH = 12;
 	const FOLLOW_MS = 400; // how lazily it follows
-	const TILT_PER_PX = 0.25; // degrees of plane tilt per px dragged on the cut face
 	const PROBE_MS = 700; // how long the click ring takes to spread
 	const PULSE_BACK = 0.45; // how far behind the brain's center the heartbeat starts
 
@@ -80,15 +78,12 @@
 	let pitch = 18;
 	let k = 0.3;
 	let dirty = true;
-	// a cut plane you've grabbed and tilted; null means the mode's own plane
-	let tilt: Vec3 | null = null;
 	// once you've turned the brain yourself, it stops drifting and following the cursor
 	let rotated = false;
 	let probe: { p: Vec3; t0: number } | null = null;
 	const cursor = { nx: 0, ny: 0, inside: false };
 	// set up in onMount once the volume is in: what's under a screen point, and the current plane
 	let pickAt: ((cx: number, cy: number) => ReturnType<typeof pick>) | null = null;
-	let planeNow: (() => ReturnType<typeof cutPlane>) | null = null;
 
 	function setCut(next: number) {
 		next = clamp(next, 0, 1);
@@ -103,7 +98,6 @@
 
 	function setMode(m: Mode) {
 		mode = m;
-		tilt = null;
 		touched = true;
 		dirty = true;
 	}
@@ -487,7 +481,7 @@
 
 		// lens field and gap outline, only when the silhouette can have changed
 		function updateField(cam: ReturnType<typeof camera>, pl: ReturnType<typeof cutPlane>) {
-			const key = [yaw, pitch, k, mode, tilt, brainW, brainH].join();
+			const key = [yaw, pitch, k, mode, brainW, brainH].join();
 			if (key === maskKey) return;
 			maskKey = key;
 			// nothing below may sample a texture it's also drawing into
@@ -519,7 +513,7 @@
 
 		function draw(beat: number, now: number) {
 			const cam = camera(yaw, pitch);
-			const pl = cutPlane(mode, cam, vol.half, k, tilt);
+			const pl = cutPlane(mode, cam, vol.half, k);
 			const probePh = probe ? (now - probe.t0) / PROBE_MS : -1;
 			if (probePh > 1) probe = null;
 			const ink = hex(cssVar('--ink'));
@@ -527,7 +521,7 @@
 
 			// brain, dithered, into its low-res target. skipped when only the wake moved
 			const dark = theme.current === 'dark' ? 1 : 0;
-			const bk = [yaw, pitch, k, mode, tilt, brainW, brainH, beat, dark, probePh].join();
+			const bk = [yaw, pitch, k, mode, brainW, brainH, beat, dark, probePh].join();
 			if (bk !== brainKey) {
 				brainKey = bk;
 				gl!.activeTexture(gl!.TEXTURE4);
@@ -573,7 +567,7 @@
 			gl!.uniform3fv(comp.u('uPaper'), paper);
 			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
 
-			const r = readout(mode, vol, pl, k, !!tilt);
+			const r = readout(mode, vol, pl, k);
 			readName = r.name;
 			readDetail = r.detail;
 		}
@@ -630,10 +624,9 @@
 					const fx = (cx - r.left) / r.width;
 					const fy = 1 - (cy - r.top) / r.height;
 					const cam = camera(yaw, pitch);
-					const pl = cutPlane(mode, cam, vol.half, k, tilt);
+					const pl = cutPlane(mode, cam, vol.half, k);
 					return pick(vol, cam, pl, viewScale(), (fx * 2 - 1) * (r.width / r.height), fy * 2 - 1);
 				};
-				planeNow = () => cutPlane(mode, camera(yaw, pitch), vol.half, k, tilt);
 				status = '';
 				raf = requestAnimationFrame(loop);
 			})
@@ -645,7 +638,6 @@
 		return () => {
 			gone = true;
 			pickAt = null;
-			planeNow = null;
 			cancelAnimationFrame(raf);
 			ro?.disconnect();
 			for (const f of field) {
@@ -672,8 +664,6 @@
 	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- plain lookup, nothing renders from it
 	const pointers = new Map<number, { x: number; y: number }>();
 	let drag: { x: number; y: number; yaw: number; pitch: number; moved: boolean } | null = null;
-	// dragging on the cut face tilts the plane instead of turning the brain
-	let faceDrag: { x: number; y: number; n: Vec3; p: Vec3; moved: boolean } | null = null;
 	let pinch: { y: number; k: number } | null = null;
 	let dragging = $state(false);
 
@@ -689,12 +679,11 @@
 	};
 
 	function onHover(e: PointerEvent) {
-		if (e.pointerType === 'touch' || drag || pinch || faceDrag) return;
+		if (e.pointerType === 'touch' || drag || pinch) return;
 		const r = canvas.getBoundingClientRect();
 		cursor.nx = ((e.clientX - r.left) / r.width) * 2 - 1;
 		cursor.ny = 1 - ((e.clientY - r.top) / r.height) * 2;
 		cursor.inside = true;
-		canvas.style.cursor = pickAt?.(e.clientX, e.clientY)?.kind === 2 ? 'move' : '';
 		const p: P2 = [e.clientX - r.left, r.height - (e.clientY - r.top)];
 		const now = performance.now();
 		if (hover.b) {
@@ -732,14 +721,10 @@
 		canvas.setPointerCapture(e.pointerId);
 		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 		if (pointers.size === 1) {
-			const hit = pickAt?.(e.clientX, e.clientY);
-			if (hit?.kind === 2 && planeNow) {
-				faceDrag = { x: e.clientX, y: e.clientY, n: planeNow().n, p: hit.p, moved: false };
-			} else startDrag(e.clientX, e.clientY);
+			startDrag(e.clientX, e.clientY);
 			dragging = true;
 		} else {
 			drag = null;
-			faceDrag = null;
 			pinch = { y: avgY(), k };
 		}
 	}
@@ -752,29 +737,6 @@
 			setCut(pinch.k - (avgY() - pinch.y) * 0.003);
 			touched = true;
 			dirty = true;
-			return;
-		}
-		if (faceDrag) {
-			const fx = e.clientX - faceDrag.x;
-			const fy = e.clientY - faceDrag.y;
-			if (Math.abs(fx) + Math.abs(fy) > 4) faceDrag.moved = true;
-			if (faceDrag.moved) {
-				// turn the plane's normal the way you drag, around the screen's axes
-				const cam = camera(yaw, pitch);
-				const deg = Math.PI / 180;
-				tilt = rotate(
-					rotate(faceDrag.n, cam.u, fx * TILT_PER_PX * deg),
-					cam.r,
-					fy * TILT_PER_PX * deg
-				);
-				// pivot around the grabbed point, so the face stays under your hand
-				const pl = planeNow!();
-				const p = faceDrag.p;
-				const d = pl.n[0] * p[0] + pl.n[1] * p[1] + pl.n[2] * p[2];
-				k = clamp((1 - d / pl.ext) / 2, 0, 1);
-				touched = true;
-				dirty = true;
-			}
 			return;
 		}
 		if (!drag) return;
@@ -794,7 +756,7 @@
 
 	function onUp(e: PointerEvent) {
 		// a click without a drag sends a ring out from that spot
-		const still = (drag && !drag.moved) || (faceDrag && !faceDrag.moved);
+		const still = drag && !drag.moved;
 		if (still && pointers.size === 1 && e.type === 'pointerup') {
 			const hit = pickAt?.(e.clientX, e.clientY);
 			if (hit) {
@@ -802,7 +764,6 @@
 				dirty = true;
 			}
 		}
-		faceDrag = null;
 		pointers.delete(e.pointerId);
 		if (pointers.size === 1) {
 			// back to one finger: keep rotating from where it is
