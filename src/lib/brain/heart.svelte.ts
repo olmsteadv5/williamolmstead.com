@@ -46,12 +46,14 @@ export function beat(now = performance.now()) {
 	next = now + 60000 / heart.bpm;
 }
 
-// how long one wave takes. a fast heart gets a quicker wave, so one always finishes before the next beat
+// how long one wave takes
+// a fast heart squeezes the whole sequence (delay, wave, peak) by the same amount,
+// so one beat's wave always finishes before the next beat starts
+// (the wave's last tenth has already faded, so that part may overlap the next beat)
+const squeeze = () => Math.min(1, 60000 / heart.bpm / (tune.delay + 0.9 * tune.length));
 export function ringDuration() {
-	return Math.min(tune.length, (0.85 * 60000) / heart.bpm);
+	return tune.length * squeeze();
 }
-// a fast heart squeezes the whole sequence by the same amount
-const squeeze = () => ringDuration() / tune.length;
 
 // when the cut's breath, the bottom-row dot and the tab icon peak
 export function beatPeakMs() {
