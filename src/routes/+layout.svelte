@@ -2,7 +2,7 @@
 	import './layout.css';
 	import type { LayoutProps } from './$types';
 	// the two fonts on screen, fetched straight away so nothing flashes in a fallback
-	import nameFont from '@fontsource-variable/familjen-grotesk/files/familjen-grotesk-latin-wght-normal.woff2?url';
+	import nameFont from '../lib/fonts/fraunces-72-bold-latin.woff2?url';
 	import rowFont from '@fontsource-variable/mona-sans/files/mona-sans-latin-wdth-normal.woff2?url';
 
 	let { children }: LayoutProps = $props();

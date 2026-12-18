@@ -1,6 +1,13 @@
 @import 'tailwindcss';
-@import '@fontsource-variable/familjen-grotesk';
 @import '@fontsource-variable/mona-sans/wdth.css';
+
+/* the name: Fraunces pinned at optical size 72, sharp serifs without the hairlines of the display cut (OFL, see lib/fonts) */
+@font-face {
+	font-family: 'Fraunces 72';
+	src: url('../lib/fonts/fraunces-72-bold-latin.woff2') format('woff2');
+	font-weight: 700;
+	font-display: block;
+}
 @plugin '@tailwindcss/typography';
 
 :root {

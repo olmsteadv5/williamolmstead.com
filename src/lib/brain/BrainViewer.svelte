@@ -44,7 +44,7 @@
 	const GAP_LEVEL = 0.12; // gap edge sits where the blurred outline falls to this
 	const GAP_SIGMAS = 1.17; // ...which is this many blur sigmas outside the outline
 	const NAME_OPACITY = 1; // 1 = full ink, lower fades the letters toward the paper
-	const FRINGE = 0.14; // color split along bent edges, as a fraction of how far they're pushed (0 = off)
+	const FRINGE = 0.2; // color split along bent edges, as a fraction of how far they're pushed (0 = off)
 
 	// ascii wake tunables (css px unless noted)
 	const WAKE_REACH = 56; // how wide a path the cursor leaves
@@ -128,7 +128,7 @@
 	const TILT_RANGE = 20; // on phones: degrees of tilt that count as moving the cursor edge to edge
 	const PROBE_MS = 700; // how long the click ring takes to spread
 
-	const FONT = '"Familjen Grotesk Variable", system-ui, sans-serif';
+	const FONT = '"Fraunces 72", Georgia, serif';
 
 	let stage: HTMLDivElement;
 	let canvas: HTMLCanvasElement;
