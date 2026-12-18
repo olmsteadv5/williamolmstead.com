@@ -57,15 +57,11 @@
 	const NAME_LINE_GAP = 0.02; // fraction of the block's height between the two words
 	const NAME_ASPECT = 1.2; // the name block is always this wide per unit of height
 	const BRAIN_FILL = 0.78; // brain's side-on width as a fraction of the block's width
-	// the info line under the name. labels switch on their own once the data is really mine
-	const SCAN_IS_MINE = false; // flip to true when the template is swapped for my own MRI
-	const SCAN_LABEL = {
-		mine: 'Scan of my real brain · 2019',
-		template: 'Template brain · my 2019 scan soon'
-	};
-	const SCAN_SHORT = { mine: 'My brain · 2019', template: 'Template brain' };
-	const HEART_LABEL = { live: 'Live heart rate · Oura Ring', sim: 'Heart rate · simulated' };
-	const HEART_SHORT = { live: 'Live · Oura', sim: 'Simulated' };
+	// the info line under the name
+	const SCAN_LABEL = 'My 2019 MRI brain scan';
+	const SCAN_SHORT = 'My 2019 MRI';
+	const HEART_LABEL = 'Live heart rate from Oura Ring';
+	const HEART_SHORT = 'Live · Oura';
 
 	// interaction tunables
 	const LENS_MIN_MASS = 0.2; // lens strength left when almost all the brain is cut away
@@ -918,8 +914,8 @@
 				style:width="{block.w}px"
 			>
 				<span class="scan">
-					<span class="long">{SCAN_IS_MINE ? SCAN_LABEL.mine : SCAN_LABEL.template}</span>
-					<span class="short">{SCAN_IS_MINE ? SCAN_SHORT.mine : SCAN_SHORT.template}</span>
+					<span class="long">{SCAN_LABEL}</span>
+					<span class="short">{SCAN_SHORT}</span>
 				</span>
 
 				<span class="planes" role="group" aria-label="Cutting plane">
@@ -934,7 +930,7 @@
 					type="button"
 					class="hr"
 					aria-pressed={heart.on}
-					aria-label="{heart.live ? HEART_LABEL.live : HEART_LABEL.sim}, {heart.bpm} bpm. {heart.on
+					aria-label="{HEART_LABEL}, {heart.bpm} bpm. {heart.on
 						? 'Turn the pulse off'
 						: 'Turn the pulse on'}"
 					onclick={() => {
@@ -942,8 +938,8 @@
 						markDirty();
 					}}
 				>
-					<span class="long">{heart.live ? HEART_LABEL.live : HEART_LABEL.sim}</span>
-					<span class="short">{heart.live ? HEART_SHORT.live : HEART_SHORT.sim}</span>
+					<span class="long">{HEART_LABEL}</span>
+					<span class="short">{HEART_SHORT}</span>
 					{#key heart.lastBeat}
 						<span class="heart" class:beat={heart.on} aria-hidden="true">♥</span>
 					{/key}
@@ -1013,14 +1009,16 @@
 		justify-content: space-between;
 		align-items: baseline;
 		gap: 1em;
-		padding-top: 0.9em;
+		padding-top: 0.45em;
 		font:
-			400 clamp(9.5px, 0.8vw, 12px) / 1.25 'Syne Mono',
+			400 13px / 1.25 'Syne Mono',
 			ui-monospace,
 			monospace;
+		/* syne mono has one weight; a hairline stroke thickens it a touch */
+		-webkit-text-stroke: 0.3px currentColor;
 		text-transform: uppercase;
 		letter-spacing: 0.05em;
-		color: var(--mute);
+		color: var(--ink);
 		white-space: nowrap;
 		pointer-events: none;
 	}
@@ -1051,11 +1049,14 @@
 			color 0.15s,
 			border-color 0.15s;
 	}
+	.planes button {
+		color: var(--mute);
+	}
 	.planes button:hover {
 		color: var(--ink);
 	}
 	.planes button[aria-pressed='true'] {
-		color: var(--ink);
+		color: var(--acc);
 		border-bottom-color: currentColor;
 	}
 
@@ -1095,6 +1096,9 @@
 		display: none;
 	}
 	@media (max-width: 600px) {
+		.info {
+			font-size: 11px;
+		}
 		.long {
 			display: none;
 		}
