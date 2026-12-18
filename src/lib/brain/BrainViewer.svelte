@@ -58,10 +58,9 @@
 	const NAME_ASPECT = 1.2; // the name block is always this wide per unit of height
 	const BRAIN_FILL = 0.78; // brain's side-on width as a fraction of the block's width
 	// the info line under the name
-	const SCAN_LABEL = 'My 2019 MRI brain scan';
-	const SCAN_SHORT = 'My 2019 MRI';
-	const HEART_LABEL = 'Live heart rate from Oura Ring';
-	const HEART_SHORT = 'Live · Oura';
+	const SCAN_LABEL = 'My brain · MRI · 2019';
+	const SCAN_SHORT = 'MRI · 2019';
+	const HEART_SOURCE = 'Live · Oura Ring';
 	// the line's text is this fraction of the name block's width, so it keeps the same proportions at any zoom
 	const INFO_SIZE = 0.0144;
 	const INFO_MIN = 7; // below this the line switches to short labels at INFO_SMALL px
@@ -72,6 +71,7 @@
 	const FOLLOW_YAW = 22; // degrees the brain turns toward the cursor, edge to edge
 	const FOLLOW_PITCH = 12;
 	const FOLLOW_MS = 400; // how lazily it follows
+	const TILT_RANGE = 20; // on phones: degrees of tilt that count as moving the cursor edge to edge
 	const PROBE_MS = 700; // how long the click ring takes to spread
 	const PULSE_BACK = 0.45; // how far behind the brain's center the heartbeat starts
 
@@ -719,6 +719,14 @@
 				if (applyHash(location.hash)) lastHash = location.hash;
 				addEventListener('hashchange', onHashChange);
 				addEventListener('pointermove', trackCursor);
+				// phones: android sends tilt straight away, ios after askTilt on the first tap
+				if (matchMedia('(pointer: coarse)').matches) {
+					const D = (globalThis as unknown as { DeviceOrientationEvent?: OrientPerm })
+						.DeviceOrientationEvent;
+					if (D && typeof D.requestPermission !== 'function')
+						addEventListener('deviceorientation', onOrient);
+					else addEventListener('touchend', askTilt, { once: true });
+				}
 				document.documentElement.addEventListener('pointerleave', cursorGone);
 				pickAt = (cx, cy) => {
 					const r = canvas.getBoundingClientRect();
@@ -740,6 +748,8 @@
 			gone = true;
 			removeEventListener('hashchange', onHashChange);
 			removeEventListener('pointermove', trackCursor);
+			removeEventListener('deviceorientation', onOrient);
+			removeEventListener('touchend', askTilt);
 			document.documentElement.removeEventListener('pointerleave', cursorGone);
 			pickAt = null;
 			cancelAnimationFrame(raf);
@@ -817,6 +827,45 @@
 		cursor.inside = false;
 	}
 
+	// phones: tilt stands in for the cursor. the rest position slowly drifts to however
+	// you're holding it, so only changes in tilt make the brain lean
+	const tilt = { g0: 0, b0: 0, ready: false, asked: false };
+	function onOrient(e: DeviceOrientationEvent) {
+		if (e.beta == null || e.gamma == null) return;
+		let x = e.gamma;
+		let y = e.beta;
+		// keep left/right meaning left/right when the phone is turned sideways
+		const a = screen.orientation?.angle ?? 0;
+		if (a === 90) [x, y] = [y, -x];
+		else if (a === 270) [x, y] = [-y, x];
+		else if (a === 180) [x, y] = [-x, -y];
+		if (!tilt.ready) {
+			tilt.g0 = x;
+			tilt.b0 = y;
+			tilt.ready = true;
+		}
+		tilt.g0 += (x - tilt.g0) * 0.003;
+		tilt.b0 += (y - tilt.b0) * 0.003;
+		cursor.nx = clamp((x - tilt.g0) / TILT_RANGE, -1, 1);
+		// top tipped away from you reads as looking from above
+		cursor.ny = clamp((tilt.b0 - y) / TILT_RANGE, -1, 1);
+		cursor.inside = true;
+	}
+
+	// ios only hands out tilt after a tap, and only if the visitor allows it
+	type OrientPerm = { requestPermission?: () => Promise<string> };
+	function askTilt() {
+		if (tilt.asked) return;
+		tilt.asked = true;
+		const D = (globalThis as unknown as { DeviceOrientationEvent?: OrientPerm })
+			.DeviceOrientationEvent;
+		D?.requestPermission?.()
+			.then((r) => {
+				if (r === 'granted') addEventListener('deviceorientation', onOrient);
+			})
+			.catch(() => {});
+	}
+
 	function onLeave() {
 		hover.a = null;
 		hover.b = null;
@@ -830,6 +879,7 @@
 	}
 
 	function onDown(e: PointerEvent) {
+		if (e.pointerType === 'touch') askTilt();
 		canvas.setPointerCapture(e.pointerId);
 		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 		if (pointers.size === 1) {
@@ -950,14 +1000,21 @@
 				style:width="{block.w}px"
 			>
 				<span class="scan">
+					<span class="k">Scan</span>
 					<span class="long">{SCAN_LABEL}</span>
 					<span class="short">{SCAN_SHORT}</span>
 				</span>
 
 				<span class="planes" role="group" aria-label="Cutting plane">
 					{#each modes as m (m.id)}
-						<button type="button" aria-pressed={mode === m.id} onclick={() => setMode(m.id)}>
-							{m.name}
+						<button
+							type="button"
+							aria-pressed={mode === m.id}
+							aria-label={m.name}
+							title={m.name}
+							onclick={() => setMode(m.id)}
+						>
+							{m.id}
 						</button>
 					{/each}
 				</span>
@@ -966,7 +1023,7 @@
 					type="button"
 					class="hr"
 					aria-pressed={heart.on}
-					aria-label="{HEART_LABEL}, {heart.bpm} bpm. {heart.on
+					aria-label="Heart rate {heart.bpm} bpm, {HEART_SOURCE}. {heart.on
 						? 'Turn the pulse off'
 						: 'Turn the pulse on'}"
 					onclick={() => {
@@ -974,12 +1031,13 @@
 						markDirty();
 					}}
 				>
-					<span class="long">{HEART_LABEL}</span>
-					<span class="short">{HEART_SHORT}</span>
+					<span class="k">Pulse</span>
 					{#key heart.lastBeat}
-						<span class="heart" class:beat={heart.on} aria-hidden="true">♥</span>
+						<span class="dot" class:beat={heart.on} aria-hidden="true"></span>
 					{/key}
 					<span class="num"><Rolling value={heart.bpm} dir={heart.trend} /></span>
+					<span class="k unit">bpm</span>
+					<span class="long src">· {HEART_SOURCE}</span>
 				</button>
 			</div>
 		{/if}
@@ -1038,7 +1096,7 @@
 		font-size: 14px;
 	}
 
-	/* one thin terminal-ish line tucked under OLMSTEAD */
+	/* a caption strip under OLMSTEAD: hairline, then grey labels with ink values */
 	.info {
 		position: absolute;
 		/* equal side columns keep the plane selector dead center */
@@ -1046,7 +1104,7 @@
 		grid-template-columns: 1fr auto 1fr;
 		align-items: baseline;
 		gap: 1em;
-		padding-top: 0.45em;
+		padding-top: 1.25em;
 		/* pulled in a little so the ends line up with the round O and D, not their bounding box */
 		padding-inline: 1.6%;
 		box-sizing: border-box;
@@ -1057,13 +1115,27 @@
 		/* syne mono has one weight; a hairline stroke thickens it a touch */
 		-webkit-text-stroke: 0.023em currentColor;
 		text-transform: uppercase;
-		letter-spacing: 0.05em;
+		letter-spacing: 0.12em;
 		color: var(--ink);
 		white-space: nowrap;
 		pointer-events: none;
 	}
+	.info::before {
+		content: '';
+		position: absolute;
+		top: 0.55em;
+		left: 1.6%;
+		right: 1.6%;
+		height: 1px;
+		background: var(--ink);
+		opacity: 0.22;
+	}
 	.info > * {
 		pointer-events: auto;
+	}
+	.k {
+		color: var(--mute);
+		margin-right: 0.6em;
 	}
 
 	button {
@@ -1084,17 +1156,15 @@
 	.planes {
 		justify-self: center;
 		display: inline-flex;
-		gap: 1.4em;
+		gap: 1.6em;
 	}
 	.planes button {
+		color: var(--mute);
 		padding-bottom: 0.15em;
 		border-bottom: 1px solid transparent;
 		transition:
 			color 0.15s,
 			border-color 0.15s;
-	}
-	.planes button {
-		color: var(--mute);
 	}
 	.planes button:hover {
 		color: var(--ink);
@@ -1108,43 +1178,53 @@
 		justify-self: end;
 		display: inline-flex;
 		align-items: baseline;
-		gap: 0.6em;
-		transition: color 0.15s;
 	}
-	.hr:hover {
-		color: var(--ink);
+	.unit {
+		margin: 0 0 0 0.5em;
+	}
+	.src {
+		margin-left: 0.6em;
 	}
 	.num {
 		color: var(--ink);
 	}
-	.heart {
-		display: inline-block;
-		color: var(--acc);
+	/* live dot, blinks on each beat */
+	.dot {
+		width: 0.55em;
+		height: 0.55em;
+		margin-right: 0.6em;
+		border-radius: 50%;
+		background: var(--acc);
+		align-self: center;
 	}
-	.hr[aria-pressed='false'] .heart {
-		color: var(--mute);
+	.hr[aria-pressed='false'] .dot {
+		background: var(--mute);
 	}
 	.hr[aria-pressed='false'] .num {
 		color: var(--mute);
 	}
-	.heart.beat {
+	.dot.beat {
 		animation: thump 0.4s ease-out;
 	}
 	/* peaks ~80ms in, same as the ring and the letter kick */
 	@keyframes thump {
 		20% {
-			transform: scale(1.35);
+			transform: scale(1.5);
 		}
 	}
 
 	.short {
 		display: none;
 	}
-	/* narrow name block: smaller text, short labels */
-	.compact .long {
+	/* narrow name block: short labels, no grey keys */
+	.compact .long,
+	.compact .k {
 		display: none;
 	}
 	.compact .short {
+		display: inline;
+	}
+	.compact .unit {
 		display: inline;
 	}
 
@@ -1169,7 +1249,7 @@
 	}
 
 	@media (prefers-reduced-motion: reduce) {
-		.heart.beat {
+		.dot.beat {
 			animation: none;
 		}
 	}
