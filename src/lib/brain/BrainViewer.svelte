@@ -23,7 +23,15 @@
 		type Mode,
 		type Volume
 	} from './view';
-	import { heart, beatPhase, beatEnvelope, beatPeakMs, holdBeats } from './heart.svelte';
+	import {
+		heart,
+		beatPhase,
+		beatEnvelope,
+		beatPeakMs,
+		holdBeats,
+		tune,
+		ringDuration
+	} from './heart.svelte';
 	import Rolling from './Rolling.svelte';
 	import { report, watchErrors } from '../report';
 	import { replaceState } from '$app/navigation';
@@ -36,7 +44,6 @@
 	const GAP_LEVEL = 0.12; // gap edge sits where the blurred outline falls to this
 	const GAP_SIGMAS = 1.17; // ...which is this many blur sigmas outside the outline
 	const NAME_OPACITY = 1; // 1 = full ink, lower fades the letters toward the paper
-	const BEAT_RIPPLE = 4; // how far the heartbeat nudges letter edges touching the brain, css px
 	const FRINGE = 0.14; // color split along bent edges, as a fraction of how far they're pushed (0 = off)
 
 	// ascii wake tunables (css px unless noted)
@@ -169,6 +176,16 @@
 	// copy-link: set up in onMount, flashes the left chip when done
 	let copyLink: (() => void) | null = null;
 	let copied = $state(false);
+	// ?tune in the address shows a panel for dialing in the heartbeat timing
+	let tuning = $state(false);
+	let tuneCopied = $state(false);
+	function copyTune() {
+		const t = `delay ${tune.delay} · length ${tune.length} · peakAt ${tune.peakAt} · nudge ${tune.nudge}`;
+		navigator.clipboard?.writeText(t).then(() => {
+			tuneCopied = true;
+			setTimeout(() => (tuneCopied = false), 1200);
+		});
+	}
 	// set up in onMount once the volume is in: what's under a screen point, and the current plane
 	let pickAt: ((cx: number, cy: number) => ReturnType<typeof pick>) | null = null;
 
@@ -239,6 +256,7 @@
 		canvas.addEventListener('webglcontextlost', () => report('webgl', 'context lost'));
 
 		const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+		tuning = new URLSearchParams(location.search).has('tune');
 		if (reduced) heart.on = false;
 		else buildIcons();
 
@@ -908,7 +926,7 @@
 			gl!.uniform3fv(comp.u('uCU'), cam.u);
 			gl!.uniform1f(comp.u('uCScale'), viewScale());
 			gl!.uniform4f(comp.u('uCPl'), pl.n[0], pl.n[1], pl.n[2], pl.d);
-			gl!.uniform1f(comp.u('uRipple'), reduced ? 0 : BEAT_RIPPLE * lensScale());
+			gl!.uniform1f(comp.u('uRipple'), reduced ? 0 : tune.nudge * lensScale());
 			gl!.uniform2f(comp.u('uWave'), booting ? -1 : beat, k > 0.02 && k < 0.98 ? 1 : 0);
 			gl!.uniform2f(comp.u('uBrainRes'), brainW, brainH);
 			gl!.uniform3f(comp.u('uSpin'), spin.x, spin.y, reduced ? 0 : spin.a);
@@ -1632,6 +1650,38 @@
 		{/if}
 	</div>
 
+	{#if tuning}
+		<div class="tune">
+			<b>Heartbeat timing</b>
+			<label>
+				<span>Wave delay</span>
+				<input type="range" min="0" max="500" step="5" bind:value={tune.delay} />
+				<i>{tune.delay} ms</i>
+			</label>
+			<label>
+				<span>Wave length</span>
+				<input type="range" min="400" max="1400" step="10" bind:value={tune.length} />
+				<i
+					>{tune.length} ms{Math.round(ringDuration()) < tune.length
+						? ` (plays ${Math.round(ringDuration())})`
+						: ''}</i
+				>
+			</label>
+			<label>
+				<span>Dot / icon / breath at</span>
+				<input type="range" min="0" max="1200" step="5" bind:value={tune.peakAt} />
+				<i>{tune.peakAt} ms</i>
+			</label>
+			<label>
+				<span>Letter nudge</span>
+				<input type="range" min="0" max="12" step="0.5" bind:value={tune.nudge} />
+				<i>{tune.nudge} px</i>
+			</label>
+			<p>{heart.bpm} bpm · a beat every {Math.round(60000 / heart.bpm)} ms</p>
+			<button type="button" onclick={copyTune}>{tuneCopied ? 'Copied' : 'Copy values'}</button>
+		</div>
+	{/if}
+
 	<button
 		type="button"
 		class="theme link"
@@ -1856,6 +1906,55 @@
 	}
 	.compact .short {
 		display: inline;
+	}
+
+	/* the ?tune panel, dev only */
+	.tune {
+		position: fixed;
+		top: 12px;
+		left: 12px;
+		z-index: 10;
+		display: grid;
+		gap: 10px;
+		width: 270px;
+		padding: 14px;
+		font:
+			12px/1.3 ui-monospace,
+			SFMono-Regular,
+			Menlo,
+			monospace;
+		color: var(--ink);
+		background: color-mix(in srgb, var(--paper) 88%, transparent);
+		border: 1px solid color-mix(in srgb, var(--ink) 20%, transparent);
+		border-radius: 4px;
+		backdrop-filter: blur(6px);
+		user-select: none;
+	}
+	.tune label {
+		display: grid;
+		grid-template-columns: 1fr auto;
+		gap: 4px 8px;
+	}
+	.tune input {
+		grid-column: 1 / -1;
+		accent-color: var(--acc);
+	}
+	.tune i {
+		font-style: normal;
+		color: var(--mute);
+		grid-row: 1;
+		grid-column: 2;
+	}
+	.tune p {
+		margin: 0;
+		color: var(--mute);
+	}
+	.tune button {
+		padding: 6px;
+		border-radius: 3px;
+		background: var(--acc-block);
+		color: #fff;
+		text-transform: none;
 	}
 
 	/* theme toggle, up in the corner, outside the name's frame */

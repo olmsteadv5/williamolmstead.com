@@ -30,7 +30,14 @@ function wander() {
 	);
 }
 
-const RING_MS = 780; // one ring per beat, slow enough to read as a travelling wave
+// heartbeat timing, all in ms at a resting heart rate (it all scales down for a fast heart).
+// tweakable live with ?tune in the address
+export const tune = $state({
+	delay: 0, // the wave starts this long after the beat
+	length: 780, // one wave, from the middle out past the letters
+	peakAt: 351, // the bottom-row dot, tab icon and cut breath fire this long after the beat
+	nudge: 4 // css px the letter edges by the brain give as the wave reaches them
+});
 let next = 0;
 
 export function beat(now = performance.now()) {
@@ -41,20 +48,21 @@ export function beat(now = performance.now()) {
 
 // how long one wave takes. a fast heart gets a quicker wave, so one always finishes before the next beat
 export function ringDuration() {
-	return Math.min(RING_MS, (0.85 * 60000) / heart.bpm);
+	return Math.min(tune.length, (0.85 * 60000) / heart.bpm);
 }
+// a fast heart squeezes the whole sequence by the same amount
+const squeeze = () => ringDuration() / tune.length;
 
-// the wave reaches the brain's outline about 45% of the way through; the cut's breath, the
-// bottom-row dot and the tab icon all peak right then
+// when the cut's breath, the bottom-row dot and the tab icon peak
 export function beatPeakMs() {
-	return ringDuration() * 0.45;
+	return Math.max(0, tune.peakAt * squeeze());
 }
 
 // call every frame; returns ring phase 0..1, or -1 when there's no ring
 export function beatPhase(now: number) {
 	if (!heart.on) return -1;
 	if (!heart.live && now >= next) beat(now);
-	const ph = (now - heart.lastBeat) / ringDuration();
+	const ph = (now - heart.lastBeat - tune.delay * squeeze()) / ringDuration();
 	return ph >= 0 && ph <= 1 ? ph : -1;
 }
 
