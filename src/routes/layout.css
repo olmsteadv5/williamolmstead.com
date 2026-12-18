@@ -1,5 +1,6 @@
 @import 'tailwindcss';
 @import '@fontsource-variable/hanken-grotesk';
+@import '@fontsource-variable/schibsted-grotesk';
 @plugin '@tailwindcss/typography';
 
 :root {

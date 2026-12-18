@@ -71,6 +71,7 @@ export const blurFragment = `#version 300 es
 precision highp float;
 uniform sampler2D uSrc;
 uniform vec2 uStep;
+uniform vec4 uChan;
 uniform float uSigma;
 out vec4 o;
 void main() {
@@ -80,7 +81,7 @@ void main() {
   for (int i = -48; i <= 48; i++) {
     if (i < -r || i > r) continue;
     float k = exp(-float(i * i) / (2. * uSigma * uSigma));
-    s += k * texture(uSrc, uv + uStep * float(i)).r;
+    s += k * dot(texture(uSrc, uv + uStep * float(i)), uChan);
     w += k;
   }
   o = vec4(s / w, 0., 0., 1.);
@@ -134,10 +135,10 @@ void main() {
 // full-res pass: crisp brain dots on top, smooth lensed name behind
 export const compositeFragment = `#version 300 es
 precision highp float;
-uniform sampler2D uBrain, uField, uName;
+uniform sampler2D uBrain, uField, uName, uGapField;
 uniform vec3 uInk, uPaper;
 uniform vec2 uRes;
-uniform float uLens, uGap, uNameOpacity;
+uniform float uLens, uGapLevel, uNameOpacity;
 out vec4 o;
 
 void main() {
@@ -155,7 +156,8 @@ void main() {
   vec2 off = uLens * dir * smoothstep(0., .5, M) * (1. - M);
   vec2 q = (gl_FragCoord.xy + off) / uRes;
   float a = texture(uName, vec2(q.x, 1. - q.y)).a;
-  // thin empty gap around the outline, soft edged
-  a *= 1. - smoothstep(uGap - .012, uGap, M);
+  // thin empty gap that hugs the outline, dips included
+  float gp = texture(uGapField, uv).r;
+  a *= 1. - smoothstep(uGapLevel * .7, uGapLevel, gp);
   o = vec4(mix(uPaper, uInk, a * uNameOpacity), 1.);
 }`;

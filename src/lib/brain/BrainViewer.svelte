@@ -19,7 +19,9 @@
 	// lensed name tunables (css px unless noted)
 	const LENS_STRENGTH = 60; // max push of the letters near the outline
 	const LENS_RADIUS = 40; // blur sigma of the brain mask, sets how far the bend reaches
-	const GAP = 0.4; // mask level where letters stop; the outline itself sits at 0.5
+	const GAP_PX = 6; // empty space between the brain's outline and the letters
+	const GAP_LEVEL = 0.12; // gap edge sits where the blurred outline falls to this
+	const GAP_SIGMAS = 1.17; // ...which is this many blur sigmas outside the outline
 	const NAME_OPACITY = 1; // 1 = full ink, lower fades the letters toward the paper
 	const BEAT_KICK = 18; // extra push on each heartbeat
 	const DOT = 2; // css px per brain dither dot
@@ -27,9 +29,10 @@
 	const MASK_DIV = 2; // mask is this many times smaller than the brain buffer
 	const NAME_LINES = ['WILLIAM', 'OLMSTEAD'];
 	const NAME_WEIGHT = 800;
-	const NAME_MARGIN = 0.015; // fraction of the stage kept clear at the edges
+	const NAME_TRACKING = -0.04; // em, tighter than the font's default
+	const NAME_MARGIN = 0.06; // clear border around the name, as a fraction of the stage's short side
 	const NAME_LINE_GAP = 0.02; // fraction of the height between the two words
-	const FONT = '"Hanken Grotesk Variable", "Hanken Grotesk", system-ui, sans-serif';
+	const FONT = '"Schibsted Grotesk Variable", "Hanken Grotesk Variable", system-ui, sans-serif';
 
 	let stage: HTMLDivElement;
 	let canvas: HTMLCanvasElement;
@@ -92,7 +95,8 @@
 		let buf: WebGLBuffer | null = null;
 		let volTex: WebGLTexture | null = null;
 		let nameTex: WebGLTexture | null = null;
-		// mask renders into A, blur goes A -> B (horizontal) -> A (vertical)
+		// 0,1: low-res mask, blurred A -> B -> A for the lens
+		// 2,3: brain-res outline, lightly blurred for the gap so it hugs the dips
 		const field: { tex: WebGLTexture; fbo: WebGLFramebuffer }[] = [];
 		// brain renders at low res into its own target, the name stays full res
 		let brainT: { tex: WebGLTexture; fbo: WebGLFramebuffer } | null = null;
@@ -171,7 +175,7 @@
 			for (const p of [gl!.TEXTURE_WRAP_S, gl!.TEXTURE_WRAP_T, gl!.TEXTURE_WRAP_R])
 				gl!.texParameteri(gl!.TEXTURE_3D, p, gl!.CLAMP_TO_EDGE);
 
-			for (let i = 0; i < 2; i++) {
+			for (let i = 0; i < 4; i++) {
 				gl!.activeTexture(gl!.TEXTURE3);
 				const tex = tex2d(gl!.LINEAR);
 				const fbo = gl!.createFramebuffer()!;
@@ -194,7 +198,8 @@
 			gl!.uniform1i(comp.u('uField'), 1);
 			gl!.uniform1i(comp.u('uName'), 2);
 			gl!.uniform1i(comp.u('uBrain'), 4);
-			gl!.uniform1f(comp.u('uGap'), GAP);
+			gl!.uniform1i(comp.u('uGapField'), 5);
+			gl!.uniform1f(comp.u('uGapLevel'), GAP_LEVEL);
 			gl!.uniform1f(comp.u('uNameOpacity'), NAME_OPACITY);
 			gl!.useProgram(blur.p);
 			gl!.uniform1i(blur.u('uSrc'), 3);
@@ -213,9 +218,9 @@
 			c.textAlign = 'left';
 			c.textBaseline = 'alphabetic';
 			c.font = `${NAME_WEIGHT} 200px ${FONT}`;
-			c.letterSpacing = '0px';
-			const mx = w * NAME_MARGIN;
-			const my = h * NAME_MARGIN;
+			c.letterSpacing = `${NAME_TRACKING * 200}px`;
+			const mx = Math.min(w, h) * NAME_MARGIN;
+			const my = mx;
 			const gap = h * NAME_LINE_GAP;
 			const rowH = (h - 2 * my - gap) / 2;
 			NAME_LINES.forEach((word, i) => {
@@ -270,14 +275,14 @@
 				0
 			);
 			gl!.activeTexture(gl!.TEXTURE3);
-			for (const f of field) {
+			for (const [i, f] of field.entries()) {
 				gl!.bindTexture(gl!.TEXTURE_2D, f.tex);
 				gl!.texImage2D(
 					gl!.TEXTURE_2D,
 					0,
 					gl!.R8,
-					maskW,
-					maskH,
+					i < 2 ? maskW : brainW,
+					i < 2 ? maskH : brainH,
 					0,
 					gl!.RED,
 					gl!.UNSIGNED_BYTE,
@@ -307,42 +312,68 @@
 			gl!.uniform4f(pr.u('uPl'), pl.n[0], pl.n[1], pl.n[2], pl.d);
 		}
 
-		// mask + blur, only when the silhouette can have changed
+		// separable blur of src into dst via tmp; chan picks which channel of src to read
+		function blur2(
+			src: WebGLTexture,
+			tmp: (typeof field)[number],
+			dst: (typeof field)[number],
+			w: number,
+			h: number,
+			sigma: number,
+			chan: [number, number, number, number]
+		) {
+			gl!.viewport(0, 0, w, h);
+			gl!.useProgram(blur.p);
+			gl!.uniform1f(blur.u('uSigma'), sigma);
+			gl!.activeTexture(gl!.TEXTURE3);
+			gl!.bindTexture(gl!.TEXTURE_2D, src);
+			gl!.bindFramebuffer(gl!.FRAMEBUFFER, tmp.fbo);
+			gl!.uniform4fv(blur.u('uChan'), chan);
+			gl!.uniform2f(blur.u('uStep'), 1 / w, 0);
+			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
+			gl!.bindTexture(gl!.TEXTURE_2D, tmp.tex);
+			gl!.bindFramebuffer(gl!.FRAMEBUFFER, dst.fbo);
+			gl!.uniform4fv(blur.u('uChan'), [1, 0, 0, 0]);
+			gl!.uniform2f(blur.u('uStep'), 0, 1 / h);
+			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
+			gl!.bindTexture(gl!.TEXTURE_2D, null);
+		}
+
+		// lens field and gap outline, only when the silhouette can have changed
 		function updateField(cam: ReturnType<typeof camera>, pl: ReturnType<typeof cutPlane>) {
 			const key = [yaw, pitch, k, mode, brainW, brainH].join();
 			if (key === maskKey) return;
 			maskKey = key;
+			// nothing below may sample a texture it's also drawing into
+			for (const unit of [1, 5]) {
+				gl!.activeTexture(gl!.TEXTURE0 + unit);
+				gl!.bindTexture(gl!.TEXTURE_2D, null);
+			}
+
 			gl!.viewport(0, 0, maskW, maskH);
 			setView(mask, cam, pl, maskW, maskH);
 			gl!.bindFramebuffer(gl!.FRAMEBUFFER, field[0].fbo);
 			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
-
 			// sigma in mask pixels: css -> brain (/DOT) -> mask (/MASK_DIV)
 			const sigma = Math.max(0.5, (LENS_RADIUS * lensScale()) / DOT / MASK_DIV);
-			gl!.useProgram(blur.p);
-			gl!.uniform1f(blur.u('uSigma'), sigma);
-			gl!.activeTexture(gl!.TEXTURE3);
-			const pass = (src: number, dst: number, sx: number, sy: number) => {
-				gl!.bindTexture(gl!.TEXTURE_2D, field[src].tex);
-				gl!.bindFramebuffer(gl!.FRAMEBUFFER, field[dst].fbo);
-				gl!.uniform2f(blur.u('uStep'), sx, sy);
-				gl!.drawArrays(gl!.TRIANGLES, 0, 3);
-			};
-			// unit 1 holds field A, unbind it while A is a render target
-			gl!.activeTexture(gl!.TEXTURE1);
-			gl!.bindTexture(gl!.TEXTURE_2D, null);
-			gl!.activeTexture(gl!.TEXTURE3);
-			pass(0, 1, 1 / maskW, 0);
-			pass(1, 0, 0, 1 / maskH);
-			gl!.bindTexture(gl!.TEXTURE_2D, null);
+			blur2(field[0].tex, field[1], field[0], maskW, maskH, sigma, [1, 0, 0, 0]);
+
+			// the brain target's alpha is the exact outline; blur it just enough to make a smooth band
+			blur2(
+				brainT!.tex,
+				field[2],
+				field[3],
+				brainW,
+				brainH,
+				GAP_PX / GAP_SIGMAS / DOT,
+				[0, 0, 0, 1]
+			);
 			gl!.bindFramebuffer(gl!.FRAMEBUFFER, null);
 		}
 
 		function draw(beat: number, now: number) {
 			const cam = camera(yaw, pitch);
 			const pl = cutPlane(mode, cam, vol.half, k);
-			updateField(cam, pl);
-
 			const ink = hex(cssVar('--ink'));
 			const paper = hex(cssVar('--paper'));
 
@@ -356,11 +387,15 @@
 			gl!.uniform3fv(main.u('uPaper'), paper);
 			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
 
+			updateField(cam, pl);
+
 			// composite at full res: brain dots on top, lensed name behind
 			gl!.bindFramebuffer(gl!.FRAMEBUFFER, null);
 			gl!.viewport(0, 0, canvas.width, canvas.height);
 			gl!.activeTexture(gl!.TEXTURE1);
 			gl!.bindTexture(gl!.TEXTURE_2D, field[0].tex);
+			gl!.activeTexture(gl!.TEXTURE5);
+			gl!.bindTexture(gl!.TEXTURE_2D, field[3].tex);
 			gl!.activeTexture(gl!.TEXTURE4);
 			gl!.bindTexture(gl!.TEXTURE_2D, brainT!.tex);
 			gl!.useProgram(comp.p);
