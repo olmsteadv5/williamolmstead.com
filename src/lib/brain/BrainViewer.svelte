@@ -756,8 +756,10 @@
 				if (drawnN && drawnMode && !reduced) morph = { from: drawnN, t0: now };
 				drawnMode = mode;
 			}
+			let morphT = 0;
 			if (morph) {
 				const t = clamp((now - morph.t0) / MORPH_MS, 0, 1);
+				morphT = t;
 				const e = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
 				const m = [0, 1, 2].map((i) => morph!.from[i] + (pl.n[i] - morph!.from[i]) * e);
 				const len = Math.hypot(...m) || 1;
@@ -766,7 +768,9 @@
 			}
 			drawnN = [pl.n[0], pl.n[1], pl.n[2]];
 			// slicing: remember when k last moved
-			const inst = lastK < 0 ? 0 : Math.abs(k - lastK) / Math.max(1, now - lastKAt);
+			let inst = lastK < 0 ? 0 : Math.abs(k - lastK) / Math.max(1, now - lastKAt);
+			// a plane morph counts as the cut moving too, strongest mid-turn, so the face scatters as it rotates
+			if (morph) inst = Math.max(inst, SCATTER_SPEED * Math.sin(Math.PI * morphT));
 			lastK = k;
 			lastKAt = now;
 			// picks up speed quickly, lets go a touch slower so the dots take a beat to settle
@@ -813,7 +817,7 @@
 				gl!.uniform1f(main.u('uDark'), dark);
 				gl!.uniform1f(main.u('uSettle'), settle);
 				// the scatter only reshuffles as the cut moves, so a slowing cut calms instead of flickering
-				gl!.uniform1f(main.u('uSeed'), Math.floor(k * 900) % 97);
+				gl!.uniform1f(main.u('uSeed'), Math.floor((k + morphT) * 900) % 97);
 				if (hover.b && force > 0.001)
 					gl!.uniform4f(
 						main.u('uCursor'),
