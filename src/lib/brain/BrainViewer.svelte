@@ -1161,16 +1161,16 @@
 		grid-template-columns: 1fr auto 1fr;
 		align-items: center;
 		gap: 1em;
-		padding-top: 0.6em;
+		padding-top: 0.5em;
 		/* pulled in a little so the ends line up with the round O and D, not their bounding box */
 		padding-inline: 1.6%;
 		box-sizing: border-box;
 		font-family: 'Mona Sans Variable', system-ui, sans-serif;
-		font-weight: 500;
+		font-weight: 400;
 		font-stretch: 75%;
 		line-height: 1;
 		text-transform: uppercase;
-		letter-spacing: 0.03em;
+		letter-spacing: 0.025em;
 		color: var(--ink);
 		white-space: nowrap;
 		pointer-events: none;
@@ -1198,7 +1198,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.65em;
-		padding: 0.6em 0.9em;
+		padding: 0.95em 0.85em;
 		background: var(--block);
 		border-radius: 3px;
 	}
@@ -1222,7 +1222,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.6em;
-		padding: 0.6em 0.9em;
+		padding: 0.95em 0.85em;
 		background: var(--block);
 		transition: background-color 0.12s;
 	}
