@@ -53,3 +53,8 @@ export function beatEnvelope(now: number) {
 	if (!heart.on || t < 0 || t > 450) return 0;
 	return t < 70 ? t / 70 : Math.exp(-(t - 70) / 110);
 }
+
+// hold the simulated beats until a given time (startup waits for the brain to finish drawing)
+export function holdBeats(until: number) {
+	next = Math.max(next, until);
+}

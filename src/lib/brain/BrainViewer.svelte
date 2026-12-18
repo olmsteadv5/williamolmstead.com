@@ -22,8 +22,9 @@
 		type Mode,
 		type Volume
 	} from './view';
-	import { heart, beatPhase, beatEnvelope } from './heart.svelte';
+	import { heart, beatPhase, beatEnvelope, holdBeats } from './heart.svelte';
 	import Rolling from './Rolling.svelte';
+	import { report, watchErrors } from '../report';
 	import { replaceState } from '$app/navigation';
 	import { theme, toggleTheme } from '../theme.svelte';
 
@@ -53,6 +54,13 @@
 	const HASH_DELAY_MS = 400; // wait this long after the view settles before updating the link
 	const BRAIN_DOTS = 450; // dither dots across the name block's width: lower is chunkier, same on every screen and zoom
 	const MAX_DPR = 2;
+	const IDLE_FPS = 30; // when only the sway or the pulse is moving, draw at this rate to save battery
+	// quality steps for slow devices: coarser ray steps, then a lower canvas resolution
+	const QUALITY = [
+		{ step: 1, dpr: 2 },
+		{ step: 1.4, dpr: 1.5 },
+		{ step: 1.9, dpr: 1 }
+	];
 	const MASK_DIV = 2; // mask is this many times smaller than the brain buffer
 	const NAME_LINES = ['WILLIAM', 'OLMSTEAD'];
 	const NAME_WEIGHT = 700;
@@ -86,7 +94,7 @@
 	const PROBE_MS = 700; // how long the click ring takes to spread
 	const PULSE_BACK = 0.45; // how far behind the brain's center the heartbeat starts
 
-	const FONT = '"Familjen Grotesk Variable", "Hanken Grotesk Variable", system-ui, sans-serif';
+	const FONT = '"Familjen Grotesk Variable", system-ui, sans-serif';
 
 	let stage: HTMLDivElement;
 	let canvas: HTMLCanvasElement;
@@ -114,6 +122,9 @@
 	let probe: { p: Vec3; t0: number } | null = null;
 	let kVel = 0; // cut speed from scrolling, in k per ms
 	const cursor = { nx: 0, ny: 0, inside: false };
+	// copy-link: set up in onMount, flashes the left chip when done
+	let copyLink: (() => void) | null = null;
+	let copied = $state(false);
 	// set up in onMount once the volume is in: what's under a screen point, and the current plane
 	let pickAt: ((cx: number, cy: number) => ReturnType<typeof pick>) | null = null;
 
@@ -134,6 +145,40 @@
 		dirty = true;
 	}
 
+	// the tab icon flashes blue on each heartbeat. the beat frame is the same icon with its light pixels tinted
+	let iconLink: HTMLLinkElement | null = null;
+	let iconBase = '';
+	let iconBeat = '';
+	function buildIcons() {
+		iconLink = document.querySelector('link[rel="icon"]');
+		if (!iconLink) return;
+		// always from the real file; the link's current href may have been swapped by something else
+		iconBase = asset('favicon.png');
+		const img = new Image();
+		img.onload = () => {
+			const c = document.createElement('canvas');
+			c.width = img.width;
+			c.height = img.height;
+			const x = c.getContext('2d')!;
+			x.drawImage(img, 0, 0);
+			const d = x.getImageData(0, 0, c.width, c.height);
+			for (let i = 0; i < d.data.length; i += 4)
+				if (d.data[i] > 128) [d.data[i], d.data[i + 1], d.data[i + 2]] = [64, 84, 255];
+			x.putImageData(d, 0, 0);
+			iconBeat = c.toDataURL('image/png');
+		};
+		img.src = iconBase;
+	}
+	let iconTimer = 0;
+	$effect(() => {
+		// track each beat
+		void heart.lastBeat;
+		if (!iconLink || !iconBeat || !heart.on) return;
+		iconLink.href = iconBeat;
+		clearTimeout(iconTimer);
+		iconTimer = window.setTimeout(() => iconLink && (iconLink.href = iconBase), 160);
+	});
+
 	// redraw when the theme or mode flips
 	$effect(() => {
 		void theme.current;
@@ -143,13 +188,18 @@
 
 	onMount(() => {
 		const gl = canvas.getContext('webgl2', { antialias: false });
+		const unwatch = watchErrors();
 		if (!gl) {
 			status = 'This needs WebGL2, which your browser has turned off.';
-			return;
+			report('webgl', 'no webgl2');
+			return unwatch;
 		}
+		// the gpu can drop the context (driver reset, too many tabs); note it so it shows up in the logs
+		canvas.addEventListener('webglcontextlost', () => report('webgl', 'context lost'));
 
 		const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 		if (reduced) heart.on = false;
+		else buildIcons();
 
 		let vol: Volume;
 		let raf = 0;
@@ -184,6 +234,27 @@
 		let wakeH = 1;
 		let lastFrame = 0;
 		let brainKey = '';
+		// adaptive quality: watch frame times while animating, step down if the device struggles
+		let quality = 0;
+		let slowFrames = 0;
+		let fastFrames = 0;
+		let lastQualityChange = 0;
+		function watchFrame(dt: number, now: number) {
+			if (dt > 26) slowFrames++;
+			else slowFrames = Math.max(0, slowFrames - 1);
+			if (dt < 18) fastFrames++;
+			else fastFrames = 0;
+			if (now - lastQualityChange < 3000) return;
+			if (slowFrames > 20 && quality < QUALITY.length - 1) setQuality(quality + 1, now);
+			else if (fastFrames > 400 && quality > 0) setQuality(quality - 1, now);
+		}
+		function setQuality(q: number, now: number) {
+			quality = q;
+			slowFrames = fastFrames = 0;
+			lastQualityChange = now;
+			brainKey = maskKey = '';
+			resize();
+		}
 		// boot timing: when the preview went up, and when the full scan landed
 		let bootT0 = 0;
 		let fullAt = 0;
@@ -196,7 +267,11 @@
 				const start = Math.max(fullAt, bootT0 + BOOT_TYPE_MS + BOOT_HOLD_MS);
 				ascii = reduced ? 0 : 1 - clamp((now - start) / BOOT_REVEAL_MS, 0, 1);
 			}
-			if (ascii <= 0 && nameIn(now) >= 1) booting = false;
+			if (ascii <= 0 && nameIn(now) >= 1) {
+				booting = false;
+				// first heartbeat a beat after the dither settles, never mid-boot
+				holdBeats(now + 450);
+			}
 			return [typed, ascii];
 		}
 		function nameIn(now: number) {
@@ -322,6 +397,28 @@
 			const bw = Math.min(w - 2 * m, (h - 2 * m) * aspect);
 			const bh = bw / aspect;
 			return { x: (w - bw) / 2, y: (h - bh) / 2, w: bw, h: bh };
+		}
+
+		// a small ascii brain in the console, drawn from the scan itself (side view, tissue summed through)
+		function hello(v: Volume) {
+			const [X, Y, Z] = v.dims;
+			const ramp = ' .:-=+*#%@';
+			const rows: string[] = [];
+			for (let z = Z - 1; z >= 0; z -= 2) {
+				let row = '';
+				for (let y = 0; y < Y; y++) {
+					let n = 0;
+					for (let x = 0; x < X; x++) if (v.data[(x + X * (y + Y * z)) * 2 + 1] > 127) n++;
+					row += ramp[Math.min(ramp.length - 1, Math.round((n / X) * 1.35 * (ramp.length - 1)))];
+				}
+				if (row.trim()) rows.push(row.replace(/\s+$/, ''));
+			}
+			console.log(
+				'%c' +
+					rows.join('\n') +
+					'\n\nhi, you found the console.\nthis brain is ray-marched and dithered live on your gpu.\n- william',
+				'font-family: ui-monospace, monospace; line-height: 1.15'
+			);
 		}
 
 		// put a volume on the gpu: the preview first, then the full scan in its place
@@ -477,7 +574,7 @@
 		// canvas at device res for a smooth name; brain buffer at one texel per dither dot
 		function resize() {
 			const r = stage.getBoundingClientRect();
-			dpr = Math.min(devicePixelRatio || 1, MAX_DPR);
+			dpr = Math.min(devicePixelRatio || 1, MAX_DPR, QUALITY[quality].dpr);
 			canvas.width = Math.max(2, Math.round(r.width * dpr));
 			canvas.height = Math.max(2, Math.round(r.height * dpr));
 			// whole device pixels per dot keeps every dot the same size
@@ -573,6 +670,7 @@
 			gl!.uniform2f(pr.u('uRes'), w, h);
 			gl!.uniform1f(pr.u('uScale'), viewScale());
 			gl!.uniform4f(pr.u('uPl'), pl.n[0], pl.n[1], pl.n[2], pl.d);
+			gl!.uniform1f(pr.u('uStep'), QUALITY[quality].step);
 		}
 
 		// separable blur of src into dst via tmp; chan picks which channel of src to read
@@ -690,7 +788,7 @@
 				gl!.uniform4f(comp.u('uImpact'), 0, 0, -1, 0);
 			}
 			gl!.uniform1f(comp.u('uNameWake'), NAME_WAKE * dpr);
-			const kick = reduced ? 0 : BEAT_KICK * beatEnvelope(now);
+			const kick = reduced || booting ? 0 : BEAT_KICK * beatEnvelope(now);
 			// less brain left, less bend
 			const mass = LENS_MIN_MASS + (1 - LENS_MIN_MASS) * keptFraction(tissue, pl);
 			gl!.uniform1f(comp.u('uLens'), (LENS_STRENGTH + kick) * mass * lensScale() * dpr);
@@ -745,6 +843,33 @@
 			return true;
 		}
 
+		// returning visitors land on the plane, depth and angle they left
+		function saveView() {
+			try {
+				localStorage.setItem(
+					'brain-view',
+					JSON.stringify({ mode, k, yaw: baseYaw, pitch: basePitch, rotated })
+				);
+			} catch {
+				// private mode, fine
+			}
+		}
+		function restoreView() {
+			try {
+				const v = JSON.parse(localStorage.getItem('brain-view') ?? 'null');
+				if (!v || !['sag', 'cor', 'axi'].includes(v.mode)) return;
+				mode = v.mode;
+				k = clamp(+v.k || 0, 0, 1);
+				if (v.rotated) {
+					baseYaw = yaw = +v.yaw || 155;
+					basePitch = pitch = clamp(+v.pitch || 18, -80, 80);
+					rotated = true;
+				}
+			} catch {
+				// bad or missing, start fresh
+			}
+		}
+
 		function onHashChange() {
 			if (location.hash !== lastHash && applyHash(location.hash)) lastHash = location.hash;
 		}
@@ -752,6 +877,7 @@
 		const t0 = performance.now();
 		let lastBeat = -1;
 		let lastLoop = t0;
+		let lastDraw = 0;
 		function loop(now: number) {
 			const dt = Math.min(64, now - lastLoop);
 			lastLoop = now;
@@ -789,12 +915,19 @@
 				} catch {
 					// router not ready yet, next change will catch up
 				}
+				saveView();
 			}
-			const beat = beatPhase(now);
+			// no pulses until the boot is done
+			const beat = booting ? -1 : beatPhase(now);
 			if (beat >= 0 || lastBeat >= 0 || now < hover.until || impact || brush.p) dirty = true;
 			lastBeat = beat;
-			if (dirty) {
+			// only ambient motion (sway, pulse, boot)? then a lower frame rate is plenty
+			const ambient = !hover.b && !drag && !pinch && kVel === 0 && !probe && !impact;
+			if (dirty && !(ambient && now - lastDraw < 1000 / IDLE_FPS - 2)) {
+				// only judge speed at full frame rate; idle frames are spaced out on purpose
+				if (!ambient && lastDraw && now - lastDraw < 100) watchFrame(now - lastDraw, now);
 				draw(beat, now);
+				lastDraw = now;
 				dirty = false;
 			}
 			raf = requestAnimationFrame(loop);
@@ -808,7 +941,24 @@
 				vol = v;
 				setup();
 				useVolume(v);
+				// a shared link wins; otherwise pick up where this visitor left off
+				if (!/^#(sag|cor|axi)-/.test(location.hash)) restoreView();
 				bootT0 = performance.now();
+				hello(v);
+				copyLink = () => {
+					const cam = camera(yaw, pitch);
+					const h = hashFor(cutPlane(mode, cam, vol.half, k));
+					lastHash = h;
+					try {
+						replaceState(lastHash, {});
+					} catch {
+						// router not ready, the copied link is still right
+					}
+					navigator.clipboard?.writeText(location.origin + location.pathname + h).then(() => {
+						copied = true;
+						setTimeout(() => (copied = false), 1400);
+					});
+				};
 				ro = new ResizeObserver(resize);
 				ro.observe(stage);
 				resize();
@@ -851,11 +1001,15 @@
 			})
 			.catch((err) => {
 				console.error(err);
+				report('load', String(err?.message ?? err), err?.stack ?? '');
 				status = 'The brain failed to load. Reload to try again.';
 			});
 
 		return () => {
+			unwatch();
 			gone = true;
+			clearTimeout(iconTimer);
+			if (iconLink && iconBase) iconLink.href = iconBase;
 			removeEventListener('hashchange', onHashChange);
 			removeEventListener('pointermove', trackCursor);
 			removeEventListener('keydown', onDigit);
@@ -1065,6 +1219,10 @@
 	// 1 / 2 / 3 switch planes from anywhere on the page
 	function onDigit(e: KeyboardEvent) {
 		if (e.metaKey || e.ctrlKey || e.altKey) return;
+		if (e.key === 'c' || e.key === 'C') {
+			copyLink?.();
+			return;
+		}
 		const m = ({ '1': 'sag', '2': 'cor', '3': 'axi' } as Record<string, Mode>)[e.key];
 		if (m) setMode(m);
 	}
@@ -1119,8 +1277,8 @@
 			>
 				<span class="scan chip">
 					<span class="sq" aria-hidden="true"></span>
-					<span class="long">{SCAN_LABEL}</span>
-					<span class="short">{SCAN_SHORT}</span>
+					<span class="long">{copied ? 'Link copied' : SCAN_LABEL}</span>
+					<span class="short">{copied ? 'Copied' : SCAN_SHORT}</span>
 				</span>
 
 				<span class="planes" role="group" aria-label="Cutting plane">
@@ -1159,6 +1317,23 @@
 		{/if}
 	</div>
 
+	<button
+		type="button"
+		class="theme link"
+		aria-label="Copy a link to this slice (C)"
+		title="Copy a link to this slice · C"
+		onclick={() => copyLink?.()}
+	>
+		<svg viewBox="0 0 24 24" aria-hidden="true">
+			<path
+				d="M10 14a4.5 4.5 0 0 0 6.4 0l3.2-3.2a4.5 4.5 0 0 0-6.4-6.4L11.6 6M14 10a4.5 4.5 0 0 0-6.4 0l-3.2 3.2a4.5 4.5 0 0 0 6.4 6.4l1.6-1.6"
+				fill="none"
+				stroke="currentColor"
+				stroke-width="1.7"
+				stroke-linecap="round"
+			/>
+		</svg>
+	</button>
 	<button
 		type="button"
 		class="theme"
@@ -1374,6 +1549,9 @@
 	}
 	.theme:hover {
 		color: var(--ink);
+	}
+	.theme.link {
+		right: 44px;
 	}
 	.theme svg {
 		width: 16px;

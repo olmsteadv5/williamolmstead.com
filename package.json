@@ -16,7 +16,6 @@
 	"devDependencies": {
 		"@eslint/js": "^10.0.1",
 		"@fontsource-variable/familjen-grotesk": "^5.3.1",
-		"@fontsource-variable/hanken-grotesk": "^5.3.1",
 		"@fontsource-variable/mona-sans": "^5.3.1",
 		"@sveltejs/adapter-static": "^4.0.0",
 		"@sveltejs/kit": "^3.0.0",

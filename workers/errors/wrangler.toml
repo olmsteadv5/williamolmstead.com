@@ -1,0 +1,7 @@
+name = "williamolmstead-errors"
+main = "index.js"
+compatibility_date = "2026-12-01"
+
+# keeps the log lines so they show up under Workers > williamolmstead-errors > Logs
+[observability]
+enabled = true

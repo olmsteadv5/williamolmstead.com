@@ -10,7 +10,7 @@ precision highp sampler3D;
 uniform sampler3D uVol;
 uniform vec3 uH, uDims, uR, uU, uF;
 uniform vec2 uRes;
-uniform float uScale;
+uniform float uScale, uStep; // uStep > 1 = coarser march on slow devices
 uniform vec4 uPl;
 
 float G(vec3 p) { return texture(uVol, p / (2. * uH) + .5).g; }
@@ -25,7 +25,7 @@ int march(out vec3 hp) {
   float tn = max(max(mn.x, mn.y), mn.z), tf = min(min(mx.x, mx.y), mx.z);
   hp = vec3(0);
   if (tf <= tn) return 0;
-  float dt = .6 / max(max(uDims.x, uDims.y), uDims.z), t = tn;
+  float dt = .6 * max(uStep, 1.) / max(max(uDims.x, uDims.y), uDims.z), t = tn;
   bool pr = false;
   for (int i = 0; i < 600; i++) {
     if (t > tf) break;

@@ -1,5 +1,4 @@
 @import 'tailwindcss';
-@import '@fontsource-variable/hanken-grotesk';
 @import '@fontsource-variable/familjen-grotesk';
 @import '@fontsource-variable/mona-sans/wdth.css';
 @plugin '@tailwindcss/typography';
@@ -38,7 +37,7 @@ body {
 	margin: 0;
 	background: var(--paper);
 	color: var(--ink);
-	font-family: 'Hanken Grotesk Variable', system-ui, sans-serif;
+	font-family: 'Mona Sans Variable', system-ui, sans-serif;
 }
 
 :focus-visible {
