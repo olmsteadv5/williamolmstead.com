@@ -44,10 +44,10 @@ export function ringDuration() {
 	return Math.min(RING_MS, (0.85 * 60000) / heart.bpm);
 }
 
-// everything that answers the heartbeat (letters, cut, dot, tab icon) peaks together,
-// at the moment the wave reaches the brain's edge: halfway through the wave
+// the wave reaches the brain's outline about 45% of the way through; the cut's breath, the
+// bottom-row dot and the tab icon all peak right then
 export function beatPeakMs() {
-	return ringDuration() * 0.5;
+	return ringDuration() * 0.45;
 }
 
 // call every frame; returns ring phase 0..1, or -1 when there's no ring

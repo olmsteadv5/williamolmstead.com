@@ -155,8 +155,8 @@ void main() {
     float band = exp(-pow((rr - front) / .045, 2.));
     // a soft wake just behind the front so it reads as a wave, not a line
     float tail = smoothstep(front - .16, front, rr) * step(rr, front) * .35;
-    // brightest when it reaches the edge, the same moment the letters, cut, dot and tab icon peak
-    float amp = pow(sin(3.14159 * uBeat), 1.5);
+    // strongest as it reaches the brain's outline (~45% through), then it carries on out into the letters
+    float amp = pow(sin(3.14159 * pow(uBeat, .87)), 1.2);
     lum += .4 * amp * (band + tail) * shield;
   }
   // a ring from wherever you clicked, outer surface only like the heartbeat
@@ -187,6 +187,11 @@ uniform vec2 uBoot; // x: how far the ascii brain has typed in, y: how much of i
 uniform float uNameIn; // 0..1, the name bleeding in on first load
 uniform vec3 uMouse; // cursor over the name, css px, and how strongly the letters lean toward it
 uniform vec4 uImpact; // where the cursor hit the brain (css px), ring phase 0..1 or -1, strength
+// the heartbeat wave carried out into the letters: same front, same timing as on the brain
+uniform vec3 uCR, uCU; // camera right / up
+uniform vec4 uCPl; // cut plane
+uniform float uCScale, uRipple;
+uniform vec2 uWave; // x: beat phase 0..1 or -1, y: 1 when the wave starts from the cut
 uniform vec3 uSpin; // fast drag rotation: screen direction and how much the rim turns to ascii
 // theme flood: x = front (0..~1.3), y = 1 while flooding; the old palette outside the front
 uniform vec2 uFlood;
@@ -362,6 +367,28 @@ void main() {
   if (uMouse.z > 0.) {
     vec2 dm = uMouse.xy - css;
     off += dm * uDpr * uMouse.z * .2 * exp(-dot(dm, dm) / (85. * 85.));
+  }
+  // the heartbeat: the brain's wave keeps going out through the name and bends each letter as the front
+  // passes it. distance is measured exactly like on the brain (across the screen from the middle, or back
+  // from the cut), so the two can't drift apart
+  if (uWave.x >= 0.) {
+    float aspect = uRes.x / uRes.y;
+    vec3 p3 = (uCR * ((uv.x * 2. - 1.) * aspect) + uCU * (uv.y * 2. - 1.)) * uCScale;
+    float rr;
+    vec2 away;
+    if (uWave.y > .5) {
+      float sd = uCPl.w - dot(p3, uCPl.xyz);
+      rr = abs(sd);
+      away = -sign(sd) * vec2(dot(uCR, uCPl.xyz), dot(uCU, uCPl.xyz));
+    } else {
+      rr = length(p3);
+      away = css - uRes / uDpr * .5;
+    }
+    away = length(away) > 1e-4 ? normalize(away) : vec2(0.);
+    float front = uWave.x * .95;
+    float ring = exp(-pow((rr - front) / .06, 2.)) * pow(sin(3.14159 * pow(uWave.x, .87)), 1.2);
+    // sample from behind the front, so the letters swell outward as it goes by
+    off -= away * ring * uRipple * uDpr;
   }
   // the hover trail drags the letters a little too, and a dent shoves them back
   off -= (wk.gb * 2. - 1.) * wk.r * uNameWake;

@@ -36,7 +36,7 @@
 	const GAP_LEVEL = 0.12; // gap edge sits where the blurred outline falls to this
 	const GAP_SIGMAS = 1.17; // ...which is this many blur sigmas outside the outline
 	const NAME_OPACITY = 1; // 1 = full ink, lower fades the letters toward the paper
-	const BEAT_KICK = 18; // extra push on each heartbeat
+	const BEAT_RIPPLE = 9; // how far the heartbeat wave pushes the letters as it passes, css px
 	const FRINGE = 0.14; // color split along bent edges, as a fraction of how far they're pushed (0 = off)
 
 	// ascii wake tunables (css px unless noted)
@@ -903,6 +903,13 @@
 			gl!.bindTexture(gl!.TEXTURE_2D, glyphTex);
 			gl!.useProgram(comp.p);
 			gl!.uniform1f(comp.u('uDpr'), dpr);
+			// the heartbeat wave, carried into the letters with the same geometry as on the brain
+			gl!.uniform3fv(comp.u('uCR'), cam.r);
+			gl!.uniform3fv(comp.u('uCU'), cam.u);
+			gl!.uniform1f(comp.u('uCScale'), viewScale());
+			gl!.uniform4f(comp.u('uCPl'), pl.n[0], pl.n[1], pl.n[2], pl.d);
+			gl!.uniform1f(comp.u('uRipple'), reduced ? 0 : BEAT_RIPPLE * lensScale());
+			gl!.uniform2f(comp.u('uWave'), booting ? -1 : beat, k > 0.02 && k < 0.98 ? 1 : 0);
 			gl!.uniform2f(comp.u('uBrainRes'), brainW, brainH);
 			gl!.uniform3f(comp.u('uSpin'), spin.x, spin.y, reduced ? 0 : spin.a);
 			// theme flood: new palette inside the front, old outside
@@ -941,10 +948,9 @@
 				gl!.uniform4f(comp.u('uImpact'), 0, 0, -1, 0);
 			}
 			gl!.uniform1f(comp.u('uNameWake'), NAME_WAKE * dpr);
-			const kick = reduced || booting ? 0 : BEAT_KICK * beatEnvelope(now);
 			// less brain left, less bend
 			const mass = LENS_MIN_MASS + (1 - LENS_MIN_MASS) * keptFraction(tissue, pl);
-			gl!.uniform1f(comp.u('uLens'), (LENS_STRENGTH + kick) * mass * lensScale() * dpr);
+			gl!.uniform1f(comp.u('uLens'), LENS_STRENGTH * mass * lensScale() * dpr);
 			gl!.uniform2f(comp.u('uRes'), canvas.width, canvas.height);
 			if (!flood) {
 				gl!.uniform3fv(comp.u('uInk'), ink);
@@ -1833,7 +1839,7 @@
 	.dot.beat {
 		animation: thump 0.4s ease-out;
 	}
-	/* peaks ~80ms in, same as the ring and the letter kick */
+	/* peaks 80ms into the animation; the delay lines that up with the wave reaching the brain's edge */
 	@keyframes thump {
 		20% {
 			transform: scale(1.5);
