@@ -41,13 +41,13 @@
 	const WAKE_REACH = 56; // how wide a path the cursor leaves
 	const WAKE_TRAIL_MS = 1200; // how long the trail takes to settle back to dots
 	const WAKE_PULL = 22; // how far glyphs get dragged along the motion
-	const GLYPH_CELL = 9; // size of one glyph cell
+	const GLYPH_CELL = 15; // size of one glyph cell
 	const GLYPHS = ' .:-=+*#%@'; // sparse to dense, picked by the brain's shading
 	const WAKE_DIV = 4; // wake buffer is this many css px per texel
 	const NAME_WAKE = 3; // how far the trail nudges the name, much gentler than the brain
 	const GLIDE_MS = 140; // scroll momentum on the cut: higher glides longer
 	const HASH_DELAY_MS = 400; // wait this long after the view settles before updating the link
-	const BRAIN_DOTS = 260; // dither dots across the name block's width: lower is chunkier, same on every screen and zoom
+	const BRAIN_DOTS = 330; // dither dots across the name block's width: lower is chunkier, same on every screen and zoom
 	const MAX_DPR = 2;
 	const MASK_DIV = 2; // mask is this many times smaller than the brain buffer
 	const NAME_LINES = ['WILLIAM', 'OLMSTEAD'];
@@ -1010,11 +1010,15 @@
 	/* one thin terminal-ish line tucked under OLMSTEAD */
 	.info {
 		position: absolute;
-		display: flex;
-		justify-content: space-between;
+		/* equal side columns keep the plane selector dead center */
+		display: grid;
+		grid-template-columns: 1fr auto 1fr;
 		align-items: baseline;
 		gap: 1em;
 		padding-top: 0.45em;
+		/* pulled in a little so the ends line up with the round O and D, not their bounding box */
+		padding-inline: 1.6%;
+		box-sizing: border-box;
 		font:
 			400 13px / 1.25 'Syne Mono',
 			ui-monospace,
@@ -1043,7 +1047,11 @@
 		-webkit-tap-highlight-color: transparent;
 	}
 
+	.scan {
+		justify-self: start;
+	}
 	.planes {
+		justify-self: center;
 		display: inline-flex;
 		gap: 1.4em;
 	}
@@ -1066,6 +1074,7 @@
 	}
 
 	.hr {
+		justify-self: end;
 		display: inline-flex;
 		align-items: baseline;
 		gap: 0.6em;
