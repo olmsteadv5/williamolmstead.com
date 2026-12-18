@@ -73,20 +73,6 @@ export function cutPlane(mode: Mode, cam: ReturnType<typeof camera>, half: Vec3,
 	return { n, ext, d: ext * (1 - 2 * k) };
 }
 
-export function readout(mode: Mode, v: Volume, plane: ReturnType<typeof cutPlane>, k: number) {
-	const name = modes.find((m) => m.id === mode)!.name;
-	if (k <= 0.001) return { name, detail: 'uncut' };
-	const i = mode === 'sag' ? 0 : mode === 'cor' ? 1 : 2;
-	const tx = (plane.n[i] * plane.d) / (2 * v.half[i]) + 0.5;
-	const mm = Math.round(v.origin_mm[i] + tx * v.dims[i] * v.vox);
-	const slice = clamp(Math.round(tx * v.dims[i]), 0, v.dims[i]);
-	const sign = mm > 0 ? '+' : mm < 0 ? '−' : '';
-	return {
-		name,
-		detail: `${'xyz'[i]} = ${sign}${Math.abs(mm)} mm · slice ${slice} of ${v.dims[i]}`
-	};
-}
-
 const tissueAt = (v: Volume, p: number[]) => {
 	const [X, Y, Z] = v.dims;
 	const x = clamp(Math.floor((p[0] / (2 * v.half[0]) + 0.5) * X), 0, X - 1);

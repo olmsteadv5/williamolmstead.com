@@ -19,7 +19,6 @@
 		keptFraction,
 		type Vec3,
 		modes,
-		readout,
 		type Mode,
 		type Volume
 	} from './view';
@@ -75,8 +74,6 @@
 	let status = $state('Loading brain…');
 	let touched = $state(false);
 	let coarse = $state(false);
-	let readName = $state('');
-	let readDetail = $state('');
 
 	// view state the render loop reads directly
 	let yaw = 155;
@@ -581,10 +578,6 @@
 					hashAt = now + HASH_DELAY_MS;
 				}
 			}
-
-			const r = readout(mode, vol, pl, k);
-			readName = r.name;
-			readDetail = r.detail;
 		}
 
 		// slice link: #sag-36@155,18 is mode, slice number, then yaw,pitch
@@ -597,6 +590,8 @@
 			const i = axisOf(mode);
 			const tx = (pl.n[i] * pl.d) / (2 * vol.half[i]) + 0.5;
 			const pos = clamp(Math.round(tx * vol.dims[i]), 0, vol.dims[i]);
+			// the angle only counts once you've turned it yourself; the idle drift would never settle
+			if (!rotated) return `#${mode}-${pos}`;
 			const y = Math.round(((yaw % 360) + 360) % 360);
 			return `#${mode}-${pos}@${y},${Math.round(pitch)}`;
 		}
@@ -608,14 +603,14 @@
 			if (m[3] !== undefined) {
 				yaw = +m[3];
 				pitch = clamp(+m[4], -80, 80);
+				rotated = true;
 			}
 			const pos = +m[2];
-			// undo the readout's math: the cut peels from whichever side the camera is on
+			// slice number back to k: the cut peels from whichever side the camera is on
 			const i = axisOf(mode);
 			const s = camera(yaw, pitch).c[i] >= 0 ? 1 : -1;
 			k = clamp((1 - s * ((2 * pos) / vol.dims[i] - 1)) / 2, 0, 1);
 			kVel = 0;
-			rotated = true;
 			touched = true;
 			dirty = true;
 			return true;
@@ -905,11 +900,9 @@
 	</div>
 
 	<div class="bar">
-		<p class="read" aria-live="polite">
+		<p class="read">
 			{#if !touched}
 				Drag to turn · {coarse ? 'two fingers' : 'scroll'} to slice
-			{:else if readName}
-				<b>{readName}</b> · {readDetail}
 			{/if}
 		</p>
 
@@ -1013,10 +1006,6 @@
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
-	}
-	.read b {
-		color: var(--ink);
-		font-weight: 500;
 	}
 
 	button {
