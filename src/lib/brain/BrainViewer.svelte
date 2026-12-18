@@ -66,6 +66,11 @@
 	const INFO_MIN = 7; // below this the line switches to short labels at INFO_SMALL px
 	const INFO_SMALL = 9.5;
 
+	// boot: a tiny preview types in as ascii, then resolves into dither once the full scan is in
+	const BOOT_TYPE_MS = 550; // ascii typing in from the center
+	const BOOT_MIN_MS = 650; // the ascii brain stays at least this long, even on a fast connection
+	const BOOT_REVEAL_MS = 1000; // cells resolving into dither
+
 	// interaction tunables
 	const LENS_MIN_MASS = 0.2; // lens strength left when almost all the brain is cut away
 	const FOLLOW_YAW = 22; // degrees the brain turns toward the cursor, edge to edge
@@ -81,7 +86,7 @@
 	let canvas: HTMLCanvasElement;
 
 	let mode = $state<Mode>('sag');
-	let status = $state('Loading brain…');
+	let status = $state('');
 	let touched = $state(false);
 	// where the name block sits, in css px, so the info line can tuck under it
 	let block = $state({ x: 0, y: 0, w: 0, h: 0 });
@@ -173,6 +178,21 @@
 		let wakeH = 1;
 		let lastFrame = 0;
 		let brainKey = '';
+		// boot timing: when the preview went up, and when the full scan landed
+		let bootT0 = 0;
+		let fullAt = 0;
+		let booting = true;
+		function bootNow(now: number): [number, number] {
+			if (!booting) return [1, 0];
+			const typed = reduced ? 1 : clamp((now - bootT0) / BOOT_TYPE_MS, 0, 1);
+			let ascii = 1;
+			if (fullAt) {
+				const start = Math.max(fullAt, bootT0 + BOOT_MIN_MS);
+				ascii = reduced ? 0 : 1 - clamp((now - start) / BOOT_REVEAL_MS, 0, 1);
+			}
+			if (ascii <= 0) booting = false;
+			return [typed, ascii];
+		}
 		let tissue = new Float32Array(0);
 
 		const hex = (s: string) => {
@@ -236,8 +256,6 @@
 			volTex = gl!.createTexture();
 			gl!.activeTexture(gl!.TEXTURE0);
 			gl!.bindTexture(gl!.TEXTURE_3D, volTex);
-			const [X, Y, Z] = vol.dims;
-			gl!.texImage3D(gl!.TEXTURE_3D, 0, gl!.RG8, X, Y, Z, 0, gl!.RG, gl!.UNSIGNED_BYTE, vol.data);
 			for (const p of [gl!.TEXTURE_MIN_FILTER, gl!.TEXTURE_MAG_FILTER])
 				gl!.texParameteri(gl!.TEXTURE_3D, p, gl!.LINEAR);
 			for (const p of [gl!.TEXTURE_WRAP_S, gl!.TEXTURE_WRAP_T, gl!.TEXTURE_WRAP_R])
@@ -263,8 +281,6 @@
 			for (const pr of [main, mask]) {
 				gl!.useProgram(pr.p);
 				gl!.uniform1i(pr.u('uVol'), 0);
-				gl!.uniform3fv(pr.u('uH'), vol.half);
-				gl!.uniform3fv(pr.u('uDims'), vol.dims);
 			}
 			gl!.useProgram(main.p);
 			gl!.useProgram(comp.p);
@@ -293,6 +309,24 @@
 			const bw = Math.min(w - 2 * m, (h - 2 * m) * NAME_ASPECT);
 			const bh = bw / NAME_ASPECT;
 			return { x: (w - bw) / 2, y: (h - bh) / 2, w: bw, h: bh };
+		}
+
+		// put a volume on the gpu: the preview first, then the full scan in its place
+		function useVolume(v: Volume) {
+			vol = v;
+			gl!.activeTexture(gl!.TEXTURE0);
+			gl!.bindTexture(gl!.TEXTURE_3D, volTex);
+			const [X, Y, Z] = v.dims;
+			gl!.texImage3D(gl!.TEXTURE_3D, 0, gl!.RG8, X, Y, Z, 0, gl!.RG, gl!.UNSIGNED_BYTE, v.data);
+			for (const pr of [main, mask]) {
+				gl!.useProgram(pr.p);
+				gl!.uniform3fv(pr.u('uH'), v.half);
+				gl!.uniform3fv(pr.u('uDims'), v.dims);
+			}
+			tissue = tissuePoints(v);
+			maskKey = '';
+			brainKey = '';
+			dirty = true;
 		}
 
 		// the name, drawn once per size into a 2d canvas and uploaded as a texture.
@@ -588,6 +622,7 @@
 			gl!.bindTexture(gl!.TEXTURE_2D, glyphTex);
 			gl!.useProgram(comp.p);
 			gl!.uniform1f(comp.u('uDpr'), dpr);
+			gl!.uniform2f(comp.u('uBoot'), ...bootNow(now));
 			gl!.uniform1f(comp.u('uNameWake'), NAME_WAKE * dpr);
 			const kick = reduced ? 0 : BEAT_KICK * beatEnvelope(now);
 			// less brain left, less bend
@@ -598,7 +633,7 @@
 			gl!.uniform3fv(comp.u('uPaper'), paper);
 			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
 
-			if (touched) {
+			if (touched && fullAt) {
 				const h = hashFor(pl);
 				if (h !== lastHash && h !== pendingHash) {
 					pendingHash = h;
@@ -670,7 +705,7 @@
 				pitch = np;
 				dirty = true;
 			}
-			if (probe) dirty = true;
+			if (probe || booting) dirty = true;
 			// scroll momentum
 			if (kVel !== 0) {
 				const nk = clamp(k + kVel * dt, 0, 1);
@@ -699,11 +734,15 @@
 			raf = requestAnimationFrame(loop);
 		}
 
-		loadVolume(asset('brain/data.json'))
+		// the tiny preview first so there's a brain almost at once; fall back to the full file if it's missing
+		loadVolume(asset('brain/preview.json'))
+			.catch(() => loadVolume(asset('brain/data.json')))
 			.then((v) => {
 				if (gone) return;
 				vol = v;
 				setup();
+				useVolume(v);
+				bootT0 = performance.now();
 				ro = new ResizeObserver(resize);
 				ro.observe(stage);
 				resize();
@@ -714,9 +753,6 @@
 					.then(() => {
 						if (!gone) drawName();
 					});
-				tissue = tissuePoints(vol);
-				// a shared link lands on its exact slice and angle
-				if (applyHash(location.hash)) lastHash = location.hash;
 				addEventListener('hashchange', onHashChange);
 				addEventListener('pointermove', trackCursor);
 				// phones: android sends tilt straight away, ios after askTilt on the first tap
@@ -736,8 +772,15 @@
 					const pl = cutPlane(mode, cam, vol.half, k);
 					return pick(vol, cam, pl, viewScale(), (fx * 2 - 1) * (r.width / r.height), fy * 2 - 1);
 				};
-				status = '';
 				raf = requestAnimationFrame(loop);
+				return loadVolume(asset('brain/data.json'));
+			})
+			.then((full) => {
+				if (gone || !full) return;
+				if (full !== vol) useVolume(full);
+				fullAt = performance.now();
+				// a shared link lands on its exact slice and angle (needs the full scan's slice count)
+				if (applyHash(location.hash)) lastHash = location.hash;
 			})
 			.catch((err) => {
 				console.error(err);

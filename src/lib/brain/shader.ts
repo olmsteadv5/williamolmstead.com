@@ -123,8 +123,9 @@ void main() {
     lum = .03 + .97 * smoothstep(.12, .95, S(hp).r);
   }
 
-  // heartbeat ring from behind the brain, so it washes toward you right on the beat
-  if (uBeat >= 0.) {
+  // heartbeat ring from behind the brain, washing over the outer surface only, never the cut face.
+  // the name still kicks on every beat, so you feel it even when the shell is cut away
+  if (uBeat >= 0. && kind == 1) {
     float rr = length(hp - uPulseFrom);
     lum += .32 * (1. - uBeat) * exp(-pow((rr - uBeat * 2.2) / .08, 2.));
   }
@@ -146,40 +147,64 @@ uniform sampler2D uBrain, uField, uName, uGapField, uWake, uGlyphs;
 uniform vec3 uInk, uPaper;
 uniform vec2 uRes;
 uniform float uLens, uGapLevel, uNameOpacity, uFringe, uDpr, uCell, uPull, uGlyphN, uNameWake;
+uniform vec2 uBoot; // x: how far the ascii brain has typed in, y: how much of it is still ascii
 out vec4 o;
 
 float hash(vec2 c) { return fract(sin(dot(c, vec2(12.9898, 78.233))) * 43758.5453); }
 
+// one ascii cell: glyph picked by the brain's shading under it, keeping the cell's overall tone
+vec3 glyph(vec2 pc, vec4 bc) {
+  float d = bc.g;
+  bool inv = d > .5;
+  // lean toward heavier glyphs so they actually read
+  float t = clamp((inv ? (1. - d) * 2. : d * 2.) * 1.5 + .3, 0., 1.);
+  float gi = min(floor(t * uGlyphN), uGlyphN - 1.);
+  vec2 f = fract(pc / uCell);
+  float cov = texture(uGlyphs, vec2((gi + f.x) / uGlyphN, 1. - f.y)).a;
+  return inv ? mix(uInk, uPaper, cov) : mix(uPaper, uInk, cov);
+}
+
 void main() {
   vec2 uv = gl_FragCoord.xy / uRes;
+  vec2 css = gl_FragCoord.xy / uDpr;
+  bool hide = false;
+
+  // boot: the brain types in as ascii from the center out, then each cell resolves into dither
+  if (uBoot.y > 0.) {
+    vec2 cell = floor(css / uCell);
+    vec2 cc = (cell + .5) * uCell;
+    vec4 bc = texture(uBrain, cc * uDpr / uRes);
+    vec2 mid = uRes / uDpr * .5;
+    float order = mix(hash(cell), length(cc - mid) / length(mid), .65);
+    if (order >= 1. - uBoot.y) {
+      if (order < uBoot.x && bc.a > .5) {
+        o = vec4(glyph(css, bc), 1.);
+        return;
+      }
+      // not typed yet, or an edge pixel of a cell that isn't brain: no brain here for now
+      hide = true;
+    }
+  }
 
   // ascii wake: where the cursor passed, brain cells turn into glyphs dragged along its path
   vec4 wk = texture(uWake, uv);
   float w = wk.r;
-  if (w > .02) {
+  if (w > .02 && !hide) {
     vec2 vel = wk.gb * 2. - 1.;
-    vec2 pc = gl_FragCoord.xy / uDpr - vel * uPull * w;
+    vec2 pc = css - vel * uPull * w;
     vec2 cell = floor(pc / uCell);
     // each cell flips at its own level, so the trail dissolves unevenly
     if (w > .12 + .55 * hash(cell)) {
       vec4 bc = texture(uBrain, (cell + .5) * uCell * uDpr / uRes);
       if (bc.a > .5) {
-        // keep the cell's overall tone: dense spots get paper glyphs on ink
-        float d = bc.g;
-        bool inv = d > .5;
-        // lean toward heavier glyphs so the trail actually reads
-        float t = clamp((inv ? (1. - d) * 2. : d * 2.) * 1.5 + .3, 0., 1.);
-        float gi = min(floor(t * uGlyphN), uGlyphN - 1.);
-        vec2 f = fract(pc / uCell);
-        float cov = texture(uGlyphs, vec2((gi + f.x) / uGlyphN, 1. - f.y)).a;
-        o = vec4(inv ? mix(uInk, uPaper, cov) : mix(uPaper, uInk, cov), 1.);
+        o = vec4(glyph(pc, bc), 1.);
         return;
       }
     }
   }
 
   vec4 b = texture(uBrain, uv);
-  if (b.a > .5) { o = vec4(mix(uPaper, uInk, b.r), 1.); return; }
+  if (b.a > .5 && !hide) { o = vec4(mix(uPaper, uInk, b.r), 1.); return; }
 
   float M = texture(uField, uv).r;
   vec2 e = 1.5 / vec2(textureSize(uField, 0));
