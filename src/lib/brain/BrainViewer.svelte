@@ -40,6 +40,8 @@
 	// lensed name tunables (css px unless noted)
 	const LENS_STRENGTH = 60; // max push of the letters near the outline
 	const LENS_RADIUS = 40; // blur sigma of the brain mask, sets how far the bend reaches
+	const SQUEEZE = 2.2; // pull right at the outline, as a multiple of the lens strength
+	const SQUEEZE_REACH = 14; // css px: how quickly that squeeze lets go moving away from the brain
 	const GAP_PX = 6; // empty space between the brain's outline and the letters
 	const GAP_LEVEL = 0.12; // gap edge sits where the blurred outline falls to this
 	const GAP_SIGMAS = 1.17; // ...which is this many blur sigmas outside the outline
@@ -996,6 +998,8 @@
 			// less brain left, less bend
 			const mass = LENS_MIN_MASS + (1 - LENS_MIN_MASS) * keptFraction(tissue, pl);
 			gl!.uniform1f(comp.u('uLens'), LENS_STRENGTH * mass * lensScale() * dpr);
+			gl!.uniform2f(comp.u('uSqueeze'), SQUEEZE * LENS_STRENGTH * mass * lensScale() * dpr, SQUEEZE_REACH * lensScale() * dpr);
+			gl!.uniform1f(comp.u('uLensSigma'), LENS_RADIUS * lensScale() * dpr);
 			gl!.uniform2f(comp.u('uRes'), canvas.width, canvas.height);
 			if (!flood) {
 				gl!.uniform3fv(comp.u('uInk'), ink);

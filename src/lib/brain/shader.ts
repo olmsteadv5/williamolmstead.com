@@ -182,6 +182,8 @@ precision highp float;
 uniform sampler2D uBrain, uField, uName, uGapField, uWake, uGlyphs;
 uniform vec3 uInk, uPaper;
 uniform vec2 uRes, uBrainRes;
+uniform vec2 uSqueeze; // x: extra pull right at the outline (px), y: how fast it falls off (px)
+uniform float uLensSigma; // blur of the lens field in px, to turn it back into a distance from the outline
 uniform float uLens, uGapLevel, uNameOpacity, uFringe, uDpr, uCell, uPull, uGlyphN, uNameWake;
 uniform vec2 uBoot; // x: how far the ascii brain has typed in, y: how much of it is still ascii
 uniform float uNameIn; // 0..1, the name bleeding in on first load
@@ -363,6 +365,11 @@ void main() {
   vec2 dir = length(g) > 1e-6 ? normalize(g) : vec2(0);
   // pull samples from toward the brain, so letters bulge outward near the edge
   vec2 off = uLens * dir * smoothstep(0., .5, M) * (1. - M);
+  // ...and right at the outline they get squeezed hard, pulled in from behind the brain, so strokes bend
+  // to run along the edge like they're wrapping round its weight instead of being cut off by the gap
+  float dOut = uLensSigma * sqrt(max(0., -2. * log(max(2. * min(M, .5), 1e-4)))) * .8;
+  vec2 bendOff = off;
+  off += uSqueeze.x * dir * exp(-dOut / uSqueeze.y);
   // letters under the cursor swell toward it, like a soft magnifier
   if (uMouse.z > 0.) {
     vec2 dm = uMouse.xy - css;
@@ -397,7 +404,7 @@ void main() {
   // lens-like color split along bent edges: many taps spread from red (pushed further)
   // to blue (pushed less), each weighted by a broad smooth hue so the bands blend into one gradient
   vec3 a;
-  float spread = length(off) * uFringe;
+  float spread = length(bendOff) * uFringe;
   if (spread < .25) {
     vec2 q = (gl_FragCoord.xy + off) / uRes;
     a = vec3(texture(uName, vec2(q.x, 1. - q.y)).a);
@@ -406,7 +413,7 @@ void main() {
     for (int i = 0; i < 16; i++) {
       float t = (float(i) + .5) / 16.;
       vec3 w = exp(-pow((vec3(t) - vec3(.15, .5, .85)) / .3, vec3(2.)));
-      vec2 q = (gl_FragCoord.xy + off * (1. + uFringe * (1. - 2. * t))) / uRes;
+      vec2 q = (gl_FragCoord.xy + off + bendOff * uFringe * (1. - 2. * t)) / uRes;
       acc += w * texture(uName, vec2(q.x, 1. - q.y)).a;
       wsum += w;
     }
