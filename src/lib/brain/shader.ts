@@ -86,13 +86,11 @@ void main() {
   o = vec4(s / w, 0., 0., 1.);
 }`;
 
-// dithered brain on top, solid lensed name behind it
+// the dithered brain into its own low-res target; alpha 0 where there's no tissue
 export const fragment = `#version 300 es
 ${march}
-precision highp sampler2D;
-uniform sampler2D uField, uName;
 uniform vec3 uInk, uPaper, uBS;
-uniform float uBeat, uDark, uLens, uGap, uNameOpacity;
+uniform float uBeat, uDark;
 out vec4 o;
 
 // 8x8 bayer threshold
@@ -104,27 +102,9 @@ float bay(ivec2 p) {
 vec2 S(vec3 p) { return texture(uVol, p / (2. * uH) + .5).rg; }
 
 void main() {
-  float th = bay(ivec2(gl_FragCoord.xy));
   vec3 hp;
   int kind = march(hp);
-
-  if (kind == 0) {
-    vec2 uv = gl_FragCoord.xy / uRes;
-    float M = texture(uField, uv).r;
-    // keep a thin empty gap around the outline
-    if (M > uGap) { o = vec4(uPaper, 1.); return; }
-    vec2 e = 1. / vec2(textureSize(uField, 0));
-    vec2 g = vec2(
-      texture(uField, uv + vec2(e.x, 0)).r - texture(uField, uv - vec2(e.x, 0)).r,
-      texture(uField, uv + vec2(0, e.y)).r - texture(uField, uv - vec2(0, e.y)).r);
-    vec2 dir = length(g) > 1e-6 ? normalize(g) : vec2(0);
-    // pull samples from toward the brain, so letters bulge outward near the edge
-    vec2 off = uLens * dir * smoothstep(0., .5, M) * (1. - M);
-    vec2 q = (gl_FragCoord.xy + off) / uRes;
-    float a = texture(uName, vec2(q.x, 1. - q.y)).a;
-    o = vec4(mix(uPaper, uInk, a * uNameOpacity), 1.);
-    return;
-  }
+  if (kind == 0) { o = vec4(0.); return; }
 
   float lum;
   if (kind == 1) {
@@ -141,12 +121,41 @@ void main() {
     lum = .03 + .97 * smoothstep(.12, .95, S(hp).r);
   }
 
-  // heartbeat ring spreading out from the brainstem
+  // heartbeat ring from the brainstem, fast enough to hit the cortex right on the beat
   if (uBeat >= 0.) {
     float rr = length(hp - uBS);
-    lum += .28 * (1. - uBeat) * exp(-pow((rr - uBeat * 1.05) / .05, 2.));
+    lum += .32 * (1. - uBeat) * exp(-pow((rr - uBeat * 1.6) / .08, 2.));
   }
 
   float dens = uDark > .5 ? .06 + .88 * lum : 1. - .86 * lum;
-  o = vec4(dens > th ? uInk : uPaper, 1.);
+  o = vec4(dens > bay(ivec2(gl_FragCoord.xy)) ? uInk : uPaper, 1.);
+}`;
+
+// full-res pass: crisp brain dots on top, smooth lensed name behind
+export const compositeFragment = `#version 300 es
+precision highp float;
+uniform sampler2D uBrain, uField, uName;
+uniform vec3 uInk, uPaper;
+uniform vec2 uRes;
+uniform float uLens, uGap, uNameOpacity;
+out vec4 o;
+
+void main() {
+  vec2 uv = gl_FragCoord.xy / uRes;
+  vec4 b = texture(uBrain, uv);
+  if (b.a > .5) { o = vec4(b.rgb, 1.); return; }
+
+  float M = texture(uField, uv).r;
+  vec2 e = 1.5 / vec2(textureSize(uField, 0));
+  vec2 g = vec2(
+    texture(uField, uv + vec2(e.x, 0)).r - texture(uField, uv - vec2(e.x, 0)).r,
+    texture(uField, uv + vec2(0, e.y)).r - texture(uField, uv - vec2(0, e.y)).r);
+  vec2 dir = length(g) > 1e-6 ? normalize(g) : vec2(0);
+  // pull samples from toward the brain, so letters bulge outward near the edge
+  vec2 off = uLens * dir * smoothstep(0., .5, M) * (1. - M);
+  vec2 q = (gl_FragCoord.xy + off) / uRes;
+  float a = texture(uName, vec2(q.x, 1. - q.y)).a;
+  // thin empty gap around the outline, soft edged
+  a *= 1. - smoothstep(uGap - .012, uGap, M);
+  o = vec4(mix(uPaper, uInk, a * uNameOpacity), 1.);
 }`;

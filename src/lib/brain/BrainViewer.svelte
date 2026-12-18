@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { asset } from '$app/paths';
-	import { vertex, fragment, maskFragment, blurFragment } from './shader';
+	import { vertex, fragment, maskFragment, blurFragment, compositeFragment } from './shader';
 	import {
 		camera,
 		clamp,
@@ -13,17 +13,18 @@
 		type Mode,
 		type Volume
 	} from './view';
-	import { heart, beatPhase } from './heart.svelte';
+	import { heart, beatPhase, beatEnvelope } from './heart.svelte';
 	import { theme, toggleTheme } from '../theme.svelte';
 
 	// lensed name tunables (css px unless noted)
-	const LENS_STRENGTH = 110; // max push of the letters near the outline
-	const LENS_RADIUS = 48; // blur sigma of the brain mask, sets how far the bend reaches
+	const LENS_STRENGTH = 60; // max push of the letters near the outline
+	const LENS_RADIUS = 40; // blur sigma of the brain mask, sets how far the bend reaches
 	const GAP = 0.4; // mask level where letters stop; the outline itself sits at 0.5
-	const NAME_OPACITY = 0.28; // solid letters, mixed this far from paper toward ink
-	const BEAT_KICK = 30; // extra push on each heartbeat
-	const BEAT_KICK_MS = 300;
-	const MASK_DIV = 4; // mask is this many times smaller than the canvas
+	const NAME_OPACITY = 1; // 1 = full ink, lower fades the letters toward the paper
+	const BEAT_KICK = 18; // extra push on each heartbeat
+	const DOT = 2; // css px per brain dither dot
+	const MAX_DPR = 2;
+	const MASK_DIV = 2; // mask is this many times smaller than the brain buffer
 	const NAME_LINES = ['WILLIAM', 'OLMSTEAD'];
 	const NAME_WEIGHT = 800;
 	const NAME_MARGIN = 0.015; // fraction of the stage kept clear at the edges
@@ -87,12 +88,17 @@
 		let ro: ResizeObserver | undefined;
 
 		type Prog = { p: WebGLProgram; u: (n: string) => WebGLUniformLocation | null };
-		let main: Prog, mask: Prog, blur: Prog;
+		let main: Prog, mask: Prog, blur: Prog, comp: Prog;
 		let buf: WebGLBuffer | null = null;
 		let volTex: WebGLTexture | null = null;
 		let nameTex: WebGLTexture | null = null;
 		// mask renders into A, blur goes A -> B (horizontal) -> A (vertical)
 		const field: { tex: WebGLTexture; fbo: WebGLFramebuffer }[] = [];
+		// brain renders at low res into its own target, the name stays full res
+		let brainT: { tex: WebGLTexture; fbo: WebGLFramebuffer } | null = null;
+		let brainW = 1;
+		let brainH = 1;
+		let dpr = 1;
 		let maskW = 1;
 		let maskH = 1;
 		let maskKey = '';
@@ -144,6 +150,7 @@
 			main = program(fragment);
 			mask = program(maskFragment);
 			blur = program(blurFragment);
+			comp = program(compositeFragment);
 
 			// one big triangle covers the screen
 			buf = gl!.createBuffer();
@@ -152,7 +159,7 @@
 			gl!.enableVertexAttribArray(0);
 			gl!.vertexAttribPointer(0, 2, gl!.FLOAT, false, 0, 0);
 
-			// units: 0 volume, 1 blurred mask, 2 name, 3 scratch for the blur passes
+			// units: 0 volume, 1 blurred mask, 2 name, 3 scratch for the blur passes, 4 brain
 			gl!.pixelStorei(gl!.UNPACK_ALIGNMENT, 1);
 			volTex = gl!.createTexture();
 			gl!.activeTexture(gl!.TEXTURE0);
@@ -172,6 +179,8 @@
 			}
 			gl!.activeTexture(gl!.TEXTURE2);
 			nameTex = tex2d(gl!.LINEAR);
+			gl!.activeTexture(gl!.TEXTURE4);
+			brainT = { tex: tex2d(gl!.NEAREST), fbo: gl!.createFramebuffer()! };
 
 			for (const pr of [main, mask]) {
 				gl!.useProgram(pr.p);
@@ -180,11 +189,13 @@
 				gl!.uniform3fv(pr.u('uDims'), vol.dims);
 			}
 			gl!.useProgram(main.p);
-			gl!.uniform1i(main.u('uField'), 1);
-			gl!.uniform1i(main.u('uName'), 2);
 			gl!.uniform3fv(main.u('uBS'), mmToBox(vol, [0, -28, -36]));
-			gl!.uniform1f(main.u('uGap'), GAP);
-			gl!.uniform1f(main.u('uNameOpacity'), NAME_OPACITY);
+			gl!.useProgram(comp.p);
+			gl!.uniform1i(comp.u('uField'), 1);
+			gl!.uniform1i(comp.u('uName'), 2);
+			gl!.uniform1i(comp.u('uBrain'), 4);
+			gl!.uniform1f(comp.u('uGap'), GAP);
+			gl!.uniform1f(comp.u('uNameOpacity'), NAME_OPACITY);
 			gl!.useProgram(blur.p);
 			gl!.uniform1i(blur.u('uSrc'), 3);
 		}
@@ -225,15 +236,39 @@
 		}
 
 		// warp distances are tuned for a ~700px stage, shrink them on phones
-		const lensScale = () => clamp((Math.min(canvas.width, canvas.height) * 2) / 700, 0.45, 1.3);
+		const lensScale = () => clamp((Math.min(brainW, brainH) * DOT) / 700, 0.45, 1.3);
 
-		// half css resolution, so each dither dot is 2px
+		// canvas at device res for a smooth name; brain buffer at one texel per dither dot
 		function resize() {
 			const r = stage.getBoundingClientRect();
-			canvas.width = Math.max(2, Math.round(r.width / 2));
-			canvas.height = Math.max(2, Math.round(r.height / 2));
-			maskW = Math.max(1, Math.round(canvas.width / MASK_DIV));
-			maskH = Math.max(1, Math.round(canvas.height / MASK_DIV));
+			dpr = Math.min(devicePixelRatio || 1, MAX_DPR);
+			canvas.width = Math.max(2, Math.round(r.width * dpr));
+			canvas.height = Math.max(2, Math.round(r.height * dpr));
+			brainW = Math.max(2, Math.round(r.width / DOT));
+			brainH = Math.max(2, Math.round(r.height / DOT));
+			maskW = Math.max(1, Math.round(brainW / MASK_DIV));
+			maskH = Math.max(1, Math.round(brainH / MASK_DIV));
+			gl!.activeTexture(gl!.TEXTURE4);
+			gl!.bindTexture(gl!.TEXTURE_2D, brainT!.tex);
+			gl!.texImage2D(
+				gl!.TEXTURE_2D,
+				0,
+				gl!.RGBA8,
+				brainW,
+				brainH,
+				0,
+				gl!.RGBA,
+				gl!.UNSIGNED_BYTE,
+				null
+			);
+			gl!.bindFramebuffer(gl!.FRAMEBUFFER, brainT!.fbo);
+			gl!.framebufferTexture2D(
+				gl!.FRAMEBUFFER,
+				gl!.COLOR_ATTACHMENT0,
+				gl!.TEXTURE_2D,
+				brainT!.tex,
+				0
+			);
 			gl!.activeTexture(gl!.TEXTURE3);
 			for (const f of field) {
 				gl!.bindTexture(gl!.TEXTURE_2D, f.tex);
@@ -268,16 +303,13 @@
 			gl!.uniform3fv(pr.u('uU'), cam.u);
 			gl!.uniform3fv(pr.u('uF'), cam.f);
 			gl!.uniform2f(pr.u('uRes'), w, h);
-			gl!.uniform1f(
-				pr.u('uScale'),
-				canvas.width / canvas.height < 1 ? 0.6 / (canvas.width / canvas.height) : 0.6
-			);
+			gl!.uniform1f(pr.u('uScale'), brainW / brainH < 1 ? 0.6 / (brainW / brainH) : 0.6);
 			gl!.uniform4f(pr.u('uPl'), pl.n[0], pl.n[1], pl.n[2], pl.d);
 		}
 
 		// mask + blur, only when the silhouette can have changed
 		function updateField(cam: ReturnType<typeof camera>, pl: ReturnType<typeof cutPlane>) {
-			const key = [yaw, pitch, k, mode, canvas.width, canvas.height].join();
+			const key = [yaw, pitch, k, mode, brainW, brainH].join();
 			if (key === maskKey) return;
 			maskKey = key;
 			gl!.viewport(0, 0, maskW, maskH);
@@ -285,8 +317,8 @@
 			gl!.bindFramebuffer(gl!.FRAMEBUFFER, field[0].fbo);
 			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
 
-			// sigma in mask pixels: css -> canvas (/2) -> mask (/MASK_DIV)
-			const sigma = Math.max(0.5, (LENS_RADIUS * lensScale()) / 2 / MASK_DIV);
+			// sigma in mask pixels: css -> brain (/DOT) -> mask (/MASK_DIV)
+			const sigma = Math.max(0.5, (LENS_RADIUS * lensScale()) / DOT / MASK_DIV);
 			gl!.useProgram(blur.p);
 			gl!.uniform1f(blur.u('uSigma'), sigma);
 			gl!.activeTexture(gl!.TEXTURE3);
@@ -311,20 +343,32 @@
 			const pl = cutPlane(mode, cam, vol.half, k);
 			updateField(cam, pl);
 
+			const ink = hex(cssVar('--ink'));
+			const paper = hex(cssVar('--paper'));
+
+			// brain, dithered, into its low-res target
+			gl!.bindFramebuffer(gl!.FRAMEBUFFER, brainT!.fbo);
+			gl!.viewport(0, 0, brainW, brainH);
+			setView(main, cam, pl, brainW, brainH);
+			gl!.uniform1f(main.u('uBeat'), beat);
+			gl!.uniform1f(main.u('uDark'), theme.current === 'dark' ? 1 : 0);
+			gl!.uniform3fv(main.u('uInk'), ink);
+			gl!.uniform3fv(main.u('uPaper'), paper);
+			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
+
+			// composite at full res: brain dots on top, lensed name behind
+			gl!.bindFramebuffer(gl!.FRAMEBUFFER, null);
 			gl!.viewport(0, 0, canvas.width, canvas.height);
 			gl!.activeTexture(gl!.TEXTURE1);
 			gl!.bindTexture(gl!.TEXTURE_2D, field[0].tex);
-			setView(main, cam, pl, canvas.width, canvas.height);
-			const since = now - heart.lastBeat;
-			const kick =
-				heart.on && !reduced && since >= 0 && since < BEAT_KICK_MS
-					? BEAT_KICK * (1 - since / BEAT_KICK_MS) ** 2
-					: 0;
-			gl!.uniform1f(main.u('uLens'), ((LENS_STRENGTH + kick) * lensScale()) / 2);
-			gl!.uniform1f(main.u('uBeat'), beat);
-			gl!.uniform1f(main.u('uDark'), theme.current === 'dark' ? 1 : 0);
-			gl!.uniform3fv(main.u('uInk'), hex(cssVar('--ink')));
-			gl!.uniform3fv(main.u('uPaper'), hex(cssVar('--paper')));
+			gl!.activeTexture(gl!.TEXTURE4);
+			gl!.bindTexture(gl!.TEXTURE_2D, brainT!.tex);
+			gl!.useProgram(comp.p);
+			const kick = reduced ? 0 : BEAT_KICK * beatEnvelope(now);
+			gl!.uniform1f(comp.u('uLens'), (LENS_STRENGTH + kick) * lensScale() * dpr);
+			gl!.uniform2f(comp.u('uRes'), canvas.width, canvas.height);
+			gl!.uniform3fv(comp.u('uInk'), ink);
+			gl!.uniform3fv(comp.u('uPaper'), paper);
 			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
 
 			const r = readout(mode, vol, pl, k);
@@ -381,8 +425,12 @@
 				gl.deleteTexture(f.tex);
 			}
 			for (const t of [volTex, nameTex]) if (t) gl.deleteTexture(t);
+			if (brainT) {
+				gl.deleteFramebuffer(brainT.fbo);
+				gl.deleteTexture(brainT.tex);
+			}
 			if (buf) gl.deleteBuffer(buf);
-			for (const pr of [main, mask, blur]) if (pr) gl.deleteProgram(pr.p);
+			for (const pr of [main, mask, blur, comp]) if (pr) gl.deleteProgram(pr.p);
 			gl.getExtension('WEBGL_lose_context')?.loseContext();
 		};
 	});
@@ -567,7 +615,6 @@
 		width: 100%;
 		height: 100%;
 		display: block;
-		image-rendering: pixelated;
 		touch-action: none;
 		cursor: grab;
 	}
@@ -689,10 +736,11 @@
 		stroke: var(--acc);
 	}
 	.heart.beat {
-		animation: thump 0.35s ease-out;
+		animation: thump 0.4s ease-out;
 	}
+	/* peaks ~80ms in, same as the ring and the letter kick */
 	@keyframes thump {
-		30% {
+		20% {
 			transform: scale(1.25);
 		}
 	}

@@ -6,7 +6,7 @@ export const heart = $state({
 	lastBeat: -Infinity // performance.now() of the latest beat
 });
 
-const RING_MS = 700;
+const RING_MS = 500;
 let next = 0;
 
 export function beat(now = performance.now()) {
@@ -20,4 +20,11 @@ export function beatPhase(now: number) {
 	if (!heart.live && now >= next) beat(now);
 	const ph = (now - heart.lastBeat) / RING_MS;
 	return ph >= 0 && ph <= 1 ? ph : -1;
+}
+
+// one shared beat envelope: quick rise, peaks ~70ms after the beat, gone by ~450ms
+export function beatEnvelope(now: number) {
+	const t = now - heart.lastBeat;
+	if (!heart.on || t < 0 || t > 450) return 0;
+	return t < 70 ? t / 70 : Math.exp(-(t - 70) / 110);
 }
