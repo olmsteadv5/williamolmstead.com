@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { asset } from '$app/paths';
-	import { vertex, fragment } from './shader';
+	import { vertex, fragment, maskFragment, blurFragment } from './shader';
 	import {
 		camera,
 		clamp,
@@ -16,6 +16,17 @@
 	} from './view';
 	import { heart, beatPhase } from './heart.svelte';
 	import { theme, toggleTheme } from '../theme.svelte';
+
+	// lensed name tunables (css px unless noted)
+	const LENS_STRENGTH = 36; // max push of the letters near the outline
+	const LENS_RADIUS = 20; // blur sigma of the brain mask, sets how far the bend reaches
+	const GAP = 0.4; // mask level where letters stop; the outline itself sits at 0.5
+	const NAME_DENSITY = 0.25; // ink coverage of the letters, 0..1
+	const BEAT_KICK = 14; // extra push on each heartbeat
+	const BEAT_KICK_MS = 300;
+	const MASK_DIV = 4; // mask is this many times smaller than the canvas
+	const NAME = 'WILLIAM OLMSTEAD';
+	const FONT = '"Hanken Grotesk Variable", "Hanken Grotesk", system-ui, sans-serif';
 
 	let stage: HTMLDivElement;
 	let canvas: HTMLCanvasElement;
@@ -80,8 +91,18 @@
 		let raf = 0;
 		let gone = false;
 		let ro: ResizeObserver | undefined;
-		let prog: WebGLProgram | null = null;
-		const U: Record<string, WebGLUniformLocation | null> = {};
+
+		type Prog = { p: WebGLProgram; u: (n: string) => WebGLUniformLocation | null };
+		let main: Prog, mask: Prog, blur: Prog;
+		let buf: WebGLBuffer | null = null;
+		let volTex: WebGLTexture | null = null;
+		let nameTex: WebGLTexture | null = null;
+		// mask renders into A, blur goes A -> B (horizontal) -> A (vertical)
+		const field: { tex: WebGLTexture; fbo: WebGLFramebuffer }[] = [];
+		let maskW = 1;
+		let maskH = 1;
+		let maskKey = '';
+		const nameCanvas = document.createElement('canvas');
 
 		const hex = (s: string) => {
 			let h = s.trim().replace('#', '');
@@ -99,41 +120,49 @@
 			return s;
 		}
 
+		function program(fs: string): Prog {
+			const p = gl!.createProgram()!;
+			const v = compile(gl!.VERTEX_SHADER, vertex);
+			const f = compile(gl!.FRAGMENT_SHADER, fs);
+			gl!.attachShader(p, v);
+			gl!.attachShader(p, f);
+			gl!.bindAttribLocation(p, 0, 'a');
+			gl!.linkProgram(p);
+			if (!gl!.getProgramParameter(p, gl!.LINK_STATUS))
+				throw new Error(gl!.getProgramInfoLog(p) ?? '');
+			gl!.deleteShader(v);
+			gl!.deleteShader(f);
+			const cache: Record<string, WebGLUniformLocation | null> = {};
+			return { p, u: (n) => (n in cache ? cache[n] : (cache[n] = gl!.getUniformLocation(p, n))) };
+		}
+
+		function tex2d(filter: number) {
+			const t = gl!.createTexture()!;
+			gl!.bindTexture(gl!.TEXTURE_2D, t);
+			gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_MIN_FILTER, filter);
+			gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_MAG_FILTER, filter);
+			gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_WRAP_S, gl!.CLAMP_TO_EDGE);
+			gl!.texParameteri(gl!.TEXTURE_2D, gl!.TEXTURE_WRAP_T, gl!.CLAMP_TO_EDGE);
+			return t;
+		}
+
 		function setup() {
-			prog = gl!.createProgram()!;
-			gl!.attachShader(prog, compile(gl!.VERTEX_SHADER, vertex));
-			gl!.attachShader(prog, compile(gl!.FRAGMENT_SHADER, fragment));
-			gl!.linkProgram(prog);
-			gl!.useProgram(prog);
-			for (const n of [
-				'uVol',
-				'uH',
-				'uDims',
-				'uR',
-				'uU',
-				'uF',
-				'uInk',
-				'uPaper',
-				'uBS',
-				'uRes',
-				'uScale',
-				'uBeat',
-				'uDark',
-				'uPl'
-			])
-				U[n] = gl!.getUniformLocation(prog, n);
+			main = program(fragment);
+			mask = program(maskFragment);
+			blur = program(blurFragment);
 
 			// one big triangle covers the screen
-			const buf = gl!.createBuffer();
+			buf = gl!.createBuffer();
 			gl!.bindBuffer(gl!.ARRAY_BUFFER, buf);
 			gl!.bufferData(gl!.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl!.STATIC_DRAW);
 			gl!.enableVertexAttribArray(0);
 			gl!.vertexAttribPointer(0, 2, gl!.FLOAT, false, 0, 0);
 
+			// units: 0 volume, 1 blurred mask, 2 name, 3 scratch for the blur passes
 			gl!.pixelStorei(gl!.UNPACK_ALIGNMENT, 1);
-			const tex = gl!.createTexture();
+			volTex = gl!.createTexture();
 			gl!.activeTexture(gl!.TEXTURE0);
-			gl!.bindTexture(gl!.TEXTURE_3D, tex);
+			gl!.bindTexture(gl!.TEXTURE_3D, volTex);
 			const [X, Y, Z] = vol.dims;
 			gl!.texImage3D(gl!.TEXTURE_3D, 0, gl!.RG8, X, Y, Z, 0, gl!.RG, gl!.UNSIGNED_BYTE, vol.data);
 			for (const p of [gl!.TEXTURE_MIN_FILTER, gl!.TEXTURE_MAG_FILTER])
@@ -141,10 +170,69 @@
 			for (const p of [gl!.TEXTURE_WRAP_S, gl!.TEXTURE_WRAP_T, gl!.TEXTURE_WRAP_R])
 				gl!.texParameteri(gl!.TEXTURE_3D, p, gl!.CLAMP_TO_EDGE);
 
-			gl!.uniform1i(U.uVol, 0);
-			gl!.uniform3fv(U.uH, vol.half);
-			gl!.uniform3fv(U.uDims, vol.dims);
-			gl!.uniform3fv(U.uBS, mmToBox(vol, [0, -28, -36]));
+			for (let i = 0; i < 2; i++) {
+				gl!.activeTexture(gl!.TEXTURE3);
+				const tex = tex2d(gl!.LINEAR);
+				const fbo = gl!.createFramebuffer()!;
+				field.push({ tex, fbo });
+			}
+			gl!.activeTexture(gl!.TEXTURE2);
+			nameTex = tex2d(gl!.LINEAR);
+
+			for (const pr of [main, mask]) {
+				gl!.useProgram(pr.p);
+				gl!.uniform1i(pr.u('uVol'), 0);
+				gl!.uniform3fv(pr.u('uH'), vol.half);
+				gl!.uniform3fv(pr.u('uDims'), vol.dims);
+			}
+			gl!.useProgram(main.p);
+			gl!.uniform1i(main.u('uField'), 1);
+			gl!.uniform1i(main.u('uName'), 2);
+			gl!.uniform3fv(main.u('uBS'), mmToBox(vol, [0, -28, -36]));
+			gl!.uniform1f(main.u('uGap'), GAP);
+			gl!.uniform1f(main.u('uNameDens'), NAME_DENSITY);
+			gl!.useProgram(blur.p);
+			gl!.uniform1i(blur.u('uSrc'), 3);
+		}
+
+		const scaleFor = (w: number, h: number) => (w / h < 1 ? 0.6 / (w / h) : 0.6);
+
+		// the name, drawn once per size into a 2d canvas and uploaded as a texture
+		function drawName() {
+			const w = canvas.width;
+			const h = canvas.height;
+			nameCanvas.width = w;
+			nameCanvas.height = h;
+			const c = nameCanvas.getContext('2d')!;
+			c.clearRect(0, 0, w, h);
+			c.fillStyle = '#fff';
+			c.textAlign = 'center';
+			c.textBaseline = 'middle';
+			const twoLines = w * 2 < 700;
+			const lines = twoLines ? ['WILLIAM', 'OLMSTEAD'] : [NAME];
+			const font = (px: number) => {
+				c.font = `300 ${px}px ${FONT}`;
+				c.letterSpacing = `${-0.03 * px}px`;
+			};
+			// size so the widest line spans ~90% of the width
+			font(100);
+			const widest = Math.max(...lines.map((l) => c.measureText(l).width));
+			let px = (100 * 0.9 * w) / widest;
+			if (!twoLines) px = Math.min(px, h * 0.32);
+			font(px);
+			if (!twoLines) {
+				c.fillText(NAME, w / 2, h / 2);
+			} else {
+				// roughly how tall the brain is on screen, lines sit just outside it
+				const brainHalf = (0.46 / scaleFor(w, h)) * (h / 2);
+				const off = Math.min(brainHalf * 0.88 + px * 0.35, h / 2 - px * 0.55);
+				c.fillText(lines[0], w / 2, h / 2 - off);
+				c.fillText(lines[1], w / 2, h / 2 + off);
+			}
+			gl!.activeTexture(gl!.TEXTURE2);
+			gl!.bindTexture(gl!.TEXTURE_2D, nameTex);
+			gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.RGBA, gl!.RGBA, gl!.UNSIGNED_BYTE, nameCanvas);
+			dirty = true;
 		}
 
 		// half css resolution, so each dither dot is 2px
@@ -152,24 +240,96 @@
 			const r = stage.getBoundingClientRect();
 			canvas.width = Math.max(2, Math.round(r.width / 2));
 			canvas.height = Math.max(2, Math.round(r.height / 2));
-			gl!.viewport(0, 0, canvas.width, canvas.height);
-			dirty = true;
+			maskW = Math.max(1, Math.round(canvas.width / MASK_DIV));
+			maskH = Math.max(1, Math.round(canvas.height / MASK_DIV));
+			gl!.activeTexture(gl!.TEXTURE3);
+			for (const f of field) {
+				gl!.bindTexture(gl!.TEXTURE_2D, f.tex);
+				gl!.texImage2D(
+					gl!.TEXTURE_2D,
+					0,
+					gl!.R8,
+					maskW,
+					maskH,
+					0,
+					gl!.RED,
+					gl!.UNSIGNED_BYTE,
+					null
+				);
+				gl!.bindFramebuffer(gl!.FRAMEBUFFER, f.fbo);
+				gl!.framebufferTexture2D(gl!.FRAMEBUFFER, gl!.COLOR_ATTACHMENT0, gl!.TEXTURE_2D, f.tex, 0);
+			}
+			gl!.bindFramebuffer(gl!.FRAMEBUFFER, null);
+			maskKey = '';
+			drawName();
 		}
 
-		function draw(beat: number) {
+		function setView(
+			pr: Prog,
+			cam: ReturnType<typeof camera>,
+			pl: ReturnType<typeof cutPlane>,
+			w: number,
+			h: number
+		) {
+			gl!.useProgram(pr.p);
+			gl!.uniform3fv(pr.u('uR'), cam.r);
+			gl!.uniform3fv(pr.u('uU'), cam.u);
+			gl!.uniform3fv(pr.u('uF'), cam.f);
+			gl!.uniform2f(pr.u('uRes'), w, h);
+			gl!.uniform1f(pr.u('uScale'), scaleFor(canvas.width, canvas.height));
+			gl!.uniform4f(pr.u('uPl'), pl.n[0], pl.n[1], pl.n[2], pl.d);
+		}
+
+		// mask + blur, only when the silhouette can have changed
+		function updateField(cam: ReturnType<typeof camera>, pl: ReturnType<typeof cutPlane>) {
+			const key = [yaw, pitch, k, mode, side, canvas.width, canvas.height].join();
+			if (key === maskKey) return;
+			maskKey = key;
+			gl!.viewport(0, 0, maskW, maskH);
+			setView(mask, cam, pl, maskW, maskH);
+			gl!.bindFramebuffer(gl!.FRAMEBUFFER, field[0].fbo);
+			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
+
+			// sigma in mask pixels: css -> canvas (/2) -> mask (/MASK_DIV)
+			const sigma = Math.max(0.5, LENS_RADIUS / 2 / MASK_DIV);
+			gl!.useProgram(blur.p);
+			gl!.uniform1f(blur.u('uSigma'), sigma);
+			gl!.activeTexture(gl!.TEXTURE3);
+			const pass = (src: number, dst: number, sx: number, sy: number) => {
+				gl!.bindTexture(gl!.TEXTURE_2D, field[src].tex);
+				gl!.bindFramebuffer(gl!.FRAMEBUFFER, field[dst].fbo);
+				gl!.uniform2f(blur.u('uStep'), sx, sy);
+				gl!.drawArrays(gl!.TRIANGLES, 0, 3);
+			};
+			// unit 1 holds field A, unbind it while A is a render target
+			gl!.activeTexture(gl!.TEXTURE1);
+			gl!.bindTexture(gl!.TEXTURE_2D, null);
+			gl!.activeTexture(gl!.TEXTURE3);
+			pass(0, 1, 1 / maskW, 0);
+			pass(1, 0, 0, 1 / maskH);
+			gl!.bindTexture(gl!.TEXTURE_2D, null);
+			gl!.bindFramebuffer(gl!.FRAMEBUFFER, null);
+		}
+
+		function draw(beat: number, now: number) {
 			const cam = camera(yaw, pitch);
 			const pl = cutPlane(mode, cam, vol.half, k, side);
-			const aspect = canvas.width / canvas.height;
-			gl!.uniform3fv(U.uR, cam.r);
-			gl!.uniform3fv(U.uU, cam.u);
-			gl!.uniform3fv(U.uF, cam.f);
-			gl!.uniform2f(U.uRes, canvas.width, canvas.height);
-			gl!.uniform1f(U.uScale, aspect < 1 ? 0.6 / aspect : 0.6);
-			gl!.uniform4f(U.uPl, pl.n[0], pl.n[1], pl.n[2], pl.d);
-			gl!.uniform1f(U.uBeat, beat);
-			gl!.uniform1f(U.uDark, theme.current === 'dark' ? 1 : 0);
-			gl!.uniform3fv(U.uInk, hex(cssVar('--ink')));
-			gl!.uniform3fv(U.uPaper, hex(cssVar('--paper')));
+			updateField(cam, pl);
+
+			gl!.viewport(0, 0, canvas.width, canvas.height);
+			gl!.activeTexture(gl!.TEXTURE1);
+			gl!.bindTexture(gl!.TEXTURE_2D, field[0].tex);
+			setView(main, cam, pl, canvas.width, canvas.height);
+			const since = now - heart.lastBeat;
+			const kick =
+				heart.on && !reduced && since >= 0 && since < BEAT_KICK_MS
+					? BEAT_KICK * (1 - since / BEAT_KICK_MS) ** 2
+					: 0;
+			gl!.uniform1f(main.u('uLens'), (LENS_STRENGTH + kick) / 2);
+			gl!.uniform1f(main.u('uBeat'), beat);
+			gl!.uniform1f(main.u('uDark'), theme.current === 'dark' ? 1 : 0);
+			gl!.uniform3fv(main.u('uInk'), hex(cssVar('--ink')));
+			gl!.uniform3fv(main.u('uPaper'), hex(cssVar('--paper')));
 			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
 
 			const r = readout(mode, vol, pl, k);
@@ -188,7 +348,7 @@
 			if (beat >= 0 || lastBeat >= 0) dirty = true;
 			lastBeat = beat;
 			if (dirty) {
-				draw(beat);
+				draw(beat, now);
 				dirty = false;
 			}
 			raf = requestAnimationFrame(loop);
@@ -203,6 +363,13 @@
 				ro.observe(stage);
 				resize();
 				lockSide();
+				// redraw the name once the real font is in
+				document.fonts
+					.load(`300 100px ${FONT}`)
+					.then(() => document.fonts.ready)
+					.then(() => {
+						if (!gone) drawName();
+					});
 				status = '';
 				raf = requestAnimationFrame(loop);
 			})
@@ -215,7 +382,13 @@
 			gone = true;
 			cancelAnimationFrame(raf);
 			ro?.disconnect();
-			if (prog) gl.deleteProgram(prog);
+			for (const f of field) {
+				gl.deleteFramebuffer(f.fbo);
+				gl.deleteTexture(f.tex);
+			}
+			for (const t of [volTex, nameTex]) if (t) gl.deleteTexture(t);
+			if (buf) gl.deleteBuffer(buf);
+			for (const pr of [main, mask, blur]) if (pr) gl.deleteProgram(pr.p);
 			gl.getExtension('WEBGL_lose_context')?.loseContext();
 		};
 	});
@@ -308,12 +481,13 @@
 </script>
 
 <main>
+	<h1 class="sr-only">William Olmstead</h1>
 	<div class="stage" bind:this={stage}>
 		<canvas
 			bind:this={canvas}
 			class:dragging
 			tabindex="0"
-			aria-label="3D brain. Drag to rotate, scroll or use the up and down arrow keys to slice through it."
+			aria-label="3D brain in front of the name William Olmstead. Drag to rotate, scroll or use the up and down arrow keys to slice through it."
 			onpointerdown={onDown}
 			onpointermove={onMove}
 			onpointerup={onUp}

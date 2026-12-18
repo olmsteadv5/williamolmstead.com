@@ -2,16 +2,97 @@ export const vertex = `#version 300 es
 in vec2 a;
 void main() { gl_Position = vec4(a, 0., 1.); }`;
 
-// raymarch the volume, peel at the cut plane, dither to two inks
-export const fragment = `#version 300 es
+// raymarch shared by the brain pass and the low-res mask pass
+const march = `
 precision highp float;
 precision highp sampler3D;
 
 uniform sampler3D uVol;
-uniform vec3 uH, uDims, uR, uU, uF, uInk, uPaper, uBS;
+uniform vec3 uH, uDims, uR, uU, uF;
 uniform vec2 uRes;
-uniform float uScale, uBeat, uDark;
+uniform float uScale;
 uniform vec4 uPl;
+
+float G(vec3 p) { return texture(uVol, p / (2. * uH) + .5).g; }
+bool K(vec3 p) { return dot(p, uPl.xyz) <= uPl.w; }
+
+// 0 = miss, 1 = outer surface, 2 = cut face
+int march(out vec3 hp) {
+  vec2 uv = gl_FragCoord.xy / uRes * 2. - 1.;
+  uv.x *= uRes.x / uRes.y;
+  vec3 ro = -uF * 2. + uR * uv.x * uScale + uU * uv.y * uScale, rd = uF;
+  vec3 iv = 1. / rd, a0 = (-uH - ro) * iv, a1 = (uH - ro) * iv, mn = min(a0, a1), mx = max(a0, a1);
+  float tn = max(max(mn.x, mn.y), mn.z), tf = min(min(mx.x, mx.y), mx.z);
+  hp = vec3(0);
+  if (tf <= tn) return 0;
+  float dt = .6 / max(max(uDims.x, uDims.y), uDims.z), t = tn;
+  bool pr = false;
+  for (int i = 0; i < 600; i++) {
+    if (t > tf) break;
+    vec3 p = ro + rd * t;
+    bool k = K(p);
+    if (k) {
+      // just crossed the plane: is there tissue right on the cut face?
+      if (pr) {
+        float dn = dot(rd, uPl.xyz);
+        float tp = abs(dn) > 1e-5 ? (uPl.w - dot(ro, uPl.xyz)) / dn : t;
+        vec3 pp = ro + rd * clamp(tp, t - dt, t);
+        if (G(pp) > .5) { hp = pp; return 2; }
+      }
+      if (G(p) > .5) {
+        float a = t - dt, b = t;
+        for (int j = 0; j < 5; j++) {
+          float m = .5 * (a + b);
+          vec3 q = ro + rd * m;
+          if (K(q) && G(q) > .5) b = m; else a = m;
+        }
+        hp = ro + rd * b;
+        return 1;
+      }
+    }
+    pr = !k;
+    t += dt;
+  }
+  return 0;
+}
+`;
+
+// 1 where the ray hits kept tissue, 0 elsewhere
+export const maskFragment = `#version 300 es
+${march}
+out vec4 o;
+void main() {
+  vec3 hp;
+  o = vec4(march(hp) > 0 ? 1. : 0., 0., 0., 1.);
+}`;
+
+// one direction of a separable gaussian
+export const blurFragment = `#version 300 es
+precision highp float;
+uniform sampler2D uSrc;
+uniform vec2 uStep;
+uniform float uSigma;
+out vec4 o;
+void main() {
+  vec2 uv = gl_FragCoord.xy / vec2(textureSize(uSrc, 0));
+  int r = int(ceil(uSigma * 3.));
+  float s = 0., w = 0.;
+  for (int i = -48; i <= 48; i++) {
+    if (i < -r || i > r) continue;
+    float k = exp(-float(i * i) / (2. * uSigma * uSigma));
+    s += k * texture(uSrc, uv + uStep * float(i)).r;
+    w += k;
+  }
+  o = vec4(s / w, 0., 0., 1.);
+}`;
+
+// brain on top, lensed name behind it, everything dithered to two inks
+export const fragment = `#version 300 es
+${march}
+precision highp sampler2D;
+uniform sampler2D uField, uName;
+uniform vec3 uInk, uPaper, uBS;
+uniform float uBeat, uDark, uLens, uGap, uNameDens;
 out vec4 o;
 
 // 8x8 bayer threshold
@@ -21,49 +102,29 @@ float bay(ivec2 p) {
   return (float(v) + .5) / 64.;
 }
 vec2 S(vec3 p) { return texture(uVol, p / (2. * uH) + .5).rg; }
-float G(vec3 p) { return texture(uVol, p / (2. * uH) + .5).g; }
-bool K(vec3 p) { return dot(p, uPl.xyz) <= uPl.w; }
 
 void main() {
-  vec2 uv = gl_FragCoord.xy / uRes * 2. - 1.;
-  uv.x *= uRes.x / uRes.y;
-  vec3 ro = -uF * 2. + uR * uv.x * uScale + uU * uv.y * uScale, rd = uF;
-  vec3 iv = 1. / rd, a0 = (-uH - ro) * iv, a1 = (uH - ro) * iv, mn = min(a0, a1), mx = max(a0, a1);
-  float tn = max(max(mn.x, mn.y), mn.z), tf = min(min(mx.x, mx.y), mx.z);
-  int kind = 0;
+  float th = bay(ivec2(gl_FragCoord.xy));
   vec3 hp;
-  if (tf > tn) {
-    float dt = .6 / max(max(uDims.x, uDims.y), uDims.z), t = tn;
-    bool pr = false;
-    for (int i = 0; i < 600; i++) {
-      if (t > tf) break;
-      vec3 p = ro + rd * t;
-      bool k = K(p);
-      if (k) {
-        // just crossed the plane: is there tissue right on the cut face?
-        if (pr) {
-          float dn = dot(rd, uPl.xyz);
-          float tp = abs(dn) > 1e-5 ? (uPl.w - dot(ro, uPl.xyz)) / dn : t;
-          vec3 pp = ro + rd * clamp(tp, t - dt, t);
-          if (G(pp) > .5) { hp = pp; kind = 2; break; }
-        }
-        if (G(p) > .5) {
-          float a = t - dt, b = t;
-          for (int j = 0; j < 5; j++) {
-            float m = .5 * (a + b);
-            vec3 q = ro + rd * m;
-            if (K(q) && G(q) > .5) b = m; else a = m;
-          }
-          hp = ro + rd * b;
-          kind = 1;
-          break;
-        }
-      }
-      pr = !k;
-      t += dt;
-    }
+  int kind = march(hp);
+
+  if (kind == 0) {
+    vec2 uv = gl_FragCoord.xy / uRes;
+    float M = texture(uField, uv).r;
+    // keep a thin empty gap around the outline
+    if (M > uGap) { o = vec4(uPaper, 1.); return; }
+    vec2 e = 1. / vec2(textureSize(uField, 0));
+    vec2 g = vec2(
+      texture(uField, uv + vec2(e.x, 0)).r - texture(uField, uv - vec2(e.x, 0)).r,
+      texture(uField, uv + vec2(0, e.y)).r - texture(uField, uv - vec2(0, e.y)).r);
+    vec2 dir = length(g) > 1e-6 ? normalize(g) : vec2(0);
+    // pull samples from toward the brain, so letters bulge outward near the edge
+    vec2 off = uLens * dir * smoothstep(0., .5, M) * (1. - M);
+    vec2 q = (gl_FragCoord.xy + off) / uRes;
+    float a = texture(uName, vec2(q.x, 1. - q.y)).a;
+    o = vec4(a * uNameDens > th ? uInk : uPaper, 1.);
+    return;
   }
-  if (kind == 0) { o = vec4(uPaper, 1.); return; }
 
   float lum;
   if (kind == 1) {
@@ -87,5 +148,5 @@ void main() {
   }
 
   float dens = uDark > .5 ? .06 + .88 * lum : 1. - .86 * lum;
-  o = vec4(dens > bay(ivec2(gl_FragCoord.xy)) ? uInk : uPaper, 1.);
+  o = vec4(dens > th ? uInk : uPaper, 1.);
 }`;
