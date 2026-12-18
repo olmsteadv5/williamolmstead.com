@@ -61,6 +61,7 @@
 	const FIELD_RADIUS = 46; // css px
 	const FIELD_EASE_MS = 260;
 	const MORPH_MS = 480; // switching planes rotates the cut over instead of jumping
+	const FLIP_MS = 340; // turning the brain past side-on swings the cut around to the other side
 	const SCATTER_SPEED = 0.0012; // cut speed (k per ms) where the cut face's dots are fully scattered
 	const SETTLE_RELEASE = 0.18; // how fast the scatter fades once slicing slows (lower = lingers longer)
 	const FLINCH_MS = 420; // ...and the gap around the brain briefly opens and closes
@@ -300,7 +301,16 @@
 		// plane morph: the normal last drawn, and the switch in progress
 		let drawnMode: Mode | null = null;
 		let drawnN: [number, number, number] | null = null;
-		let morph: { from: [number, number, number]; t0: number } | null = null;
+		// w: for a side flip, the direction the normal bows through so it swings instead of shrinking through zero
+		let morph: {
+			from: [number, number, number];
+			t0: number;
+			ms: number;
+			w: number[] | null;
+		} | null = null;
+		// the unmorphed cut normal last frame, to notice when turning flips it to the other side
+		let sideN: [number, number, number] | null = null;
+		const dot3 = (a: ArrayLike<number>, b: ArrayLike<number>) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 		// cut settle and gap flinch, driven by how fast the cut is moving
 		let lastK = -1;
 		let lastKAt = 0;
@@ -817,15 +827,32 @@
 			let pl = cutPlane(mode, cam, vol.half, kd);
 			// a plane switch rotates the normal over from the old plane
 			if (mode !== drawnMode) {
-				if (drawnN && drawnMode && !reduced) morph = { from: drawnN, t0: now };
+				if (drawnN && drawnMode && !reduced) morph = { from: drawnN, t0: now, ms: MORPH_MS, w: null };
 				drawnMode = mode;
+			} else if (sideN && drawnN && !reduced && dot3(pl.n, sideN) < 0) {
+				// turned far enough that the cut swaps sides: swing it around through the camera instead of popping
+				const c = cam.c;
+				const cf = dot3(c, drawnN);
+				let w = [c[0] - cf * drawnN[0], c[1] - cf * drawnN[1], c[2] - cf * drawnN[2]];
+				if (Math.hypot(...w) < 0.2) w = [...cam.u];
+				const wl = Math.hypot(...w);
+				morph = {
+					from: drawnN,
+					t0: now,
+					ms: FLIP_MS,
+					w: dot3(drawnN, pl.n) < -0.5 ? [w[0] / wl, w[1] / wl, w[2] / wl] : null
+				};
 			}
+			sideN = [pl.n[0], pl.n[1], pl.n[2]];
 			let morphT = 0;
 			if (morph) {
-				const t = clamp((now - morph.t0) / MORPH_MS, 0, 1);
+				const t = clamp((now - morph.t0) / morph.ms, 0, 1);
 				morphT = t;
 				const e = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
-				const m = [0, 1, 2].map((i) => morph!.from[i] + (pl.n[i] - morph!.from[i]) * e);
+				const bow = morph.w ? Math.sin(Math.PI * e) : 0;
+				const m = [0, 1, 2].map(
+					(i) => morph!.from[i] + (pl.n[i] - morph!.from[i]) * e + (morph!.w?.[i] ?? 0) * bow
+				);
 				const len = Math.hypot(...m) || 1;
 				if (t < 1) pl = planeFromNormal([m[0] / len, m[1] / len, m[2] / len], vol.half, kd);
 				else morph = null;
