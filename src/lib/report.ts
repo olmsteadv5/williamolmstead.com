@@ -1,6 +1,6 @@
 // tiny error reporter. sends a short anonymous note (message, browser, screen size, page) to a cloudflare worker.
-// nothing is sent until ENDPOINT is filled in with the worker's address, see workers/errors/
-const ENDPOINT = '';
+// the worker lives in workers/errors/; empty ENDPOINT turns reporting off
+const ENDPOINT = 'https://williamolmstead-errors.olmsteadv5.workers.dev';
 const MAX_PER_VISIT = 5;
 
 let sent = 0;
