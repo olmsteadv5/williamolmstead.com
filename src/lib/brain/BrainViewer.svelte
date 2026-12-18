@@ -1,7 +1,14 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { asset } from '$app/paths';
-	import { vertex, fragment, maskFragment, blurFragment, compositeFragment } from './shader';
+	import {
+		vertex,
+		fragment,
+		maskFragment,
+		blurFragment,
+		compositeFragment,
+		wakeFragment
+	} from './shader';
 	import {
 		camera,
 		clamp,
@@ -24,6 +31,14 @@
 	const GAP_SIGMAS = 1.17; // ...which is this many blur sigmas outside the outline
 	const NAME_OPACITY = 1; // 1 = full ink, lower fades the letters toward the paper
 	const BEAT_KICK = 18; // extra push on each heartbeat
+
+	// ascii wake tunables (css px unless noted)
+	const WAKE_REACH = 56; // how wide a path the cursor leaves
+	const WAKE_TRAIL_MS = 1200; // how long the trail takes to settle back to dots
+	const WAKE_PULL = 22; // how far glyphs get dragged along the motion
+	const GLYPH_CELL = 9; // size of one glyph cell
+	const GLYPHS = ' .:-=+*#%@'; // sparse to dense, picked by the brain's shading
+	const WAKE_DIV = 4; // wake buffer is this many css px per texel
 	const DOT = 2; // css px per brain dither dot
 	const MAX_DPR = 2;
 	const MASK_DIV = 2; // mask is this many times smaller than the brain buffer
@@ -91,7 +106,7 @@
 		let ro: ResizeObserver | undefined;
 
 		type Prog = { p: WebGLProgram; u: (n: string) => WebGLUniformLocation | null };
-		let main: Prog, mask: Prog, blur: Prog, comp: Prog;
+		let main: Prog, mask: Prog, blur: Prog, comp: Prog, wakeP: Prog;
 		let buf: WebGLBuffer | null = null;
 		let volTex: WebGLTexture | null = null;
 		let nameTex: WebGLTexture | null = null;
@@ -107,6 +122,15 @@
 		let maskH = 1;
 		let maskKey = '';
 		const nameCanvas = document.createElement('canvas');
+		const glyphCanvas = document.createElement('canvas');
+		let glyphTex: WebGLTexture | null = null;
+		// wake ping-pongs between two buffers; wakeCur is the latest
+		const wake: { tex: WebGLTexture; fbo: WebGLFramebuffer }[] = [];
+		let wakeCur = 0;
+		let wakeW = 1;
+		let wakeH = 1;
+		let lastFrame = 0;
+		let brainKey = '';
 
 		const hex = (s: string) => {
 			let h = s.trim().replace('#', '');
@@ -155,6 +179,7 @@
 			mask = program(maskFragment);
 			blur = program(blurFragment);
 			comp = program(compositeFragment);
+			wakeP = program(wakeFragment);
 
 			// one big triangle covers the screen
 			buf = gl!.createBuffer();
@@ -185,6 +210,12 @@
 			nameTex = tex2d(gl!.LINEAR);
 			gl!.activeTexture(gl!.TEXTURE4);
 			brainT = { tex: tex2d(gl!.NEAREST), fbo: gl!.createFramebuffer()! };
+			// units: 6 wake, 7 glyph sheet
+			gl!.activeTexture(gl!.TEXTURE6);
+			for (let i = 0; i < 2; i++)
+				wake.push({ tex: tex2d(gl!.LINEAR), fbo: gl!.createFramebuffer()! });
+			gl!.activeTexture(gl!.TEXTURE7);
+			glyphTex = tex2d(gl!.LINEAR);
 
 			for (const pr of [main, mask]) {
 				gl!.useProgram(pr.p);
@@ -201,6 +232,15 @@
 			gl!.uniform1i(comp.u('uGapField'), 5);
 			gl!.uniform1f(comp.u('uGapLevel'), GAP_LEVEL);
 			gl!.uniform1f(comp.u('uNameOpacity'), NAME_OPACITY);
+			gl!.uniform1i(comp.u('uWake'), 6);
+			gl!.uniform1i(comp.u('uGlyphs'), 7);
+			gl!.uniform1f(comp.u('uCell'), GLYPH_CELL);
+			gl!.uniform1f(comp.u('uPull'), WAKE_PULL);
+			gl!.uniform1f(comp.u('uGlyphN'), GLYPHS.length);
+			gl!.useProgram(wakeP.p);
+			gl!.uniform1i(wakeP.u('uPrev'), 3);
+			gl!.uniform1f(wakeP.u('uReach'), WAKE_REACH);
+			gl!.uniform1f(wakeP.u('uDiv'), WAKE_DIV);
 			gl!.useProgram(blur.p);
 			gl!.uniform1i(blur.u('uSrc'), 3);
 		}
@@ -238,6 +278,52 @@
 			gl!.bindTexture(gl!.TEXTURE_2D, nameTex);
 			gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.RGBA, gl!.RGBA, gl!.UNSIGNED_BYTE, nameCanvas);
 			dirty = true;
+		}
+
+		// one row of glyph cells at device res, sampled by the wake
+		function drawGlyphs() {
+			const px = Math.max(4, Math.round(GLYPH_CELL * dpr));
+			glyphCanvas.width = px * GLYPHS.length;
+			glyphCanvas.height = px;
+			const c = glyphCanvas.getContext('2d')!;
+			c.clearRect(0, 0, glyphCanvas.width, px);
+			c.fillStyle = '#fff';
+			c.textAlign = 'center';
+			c.textBaseline = 'middle';
+			c.font = `700 ${px}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+			[...GLYPHS].forEach((g, i) => c.fillText(g, (i + 0.5) * px, px * 0.55));
+			gl!.activeTexture(gl!.TEXTURE7);
+			gl!.bindTexture(gl!.TEXTURE_2D, glyphTex);
+			gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.RGBA, gl!.RGBA, gl!.UNSIGNED_BYTE, glyphCanvas);
+		}
+
+		// fade the wake and stamp the cursor's path since last frame
+		function updateWake(now: number) {
+			const dt = Math.min(64, now - (lastFrame || now));
+			const prev = wake[wakeCur];
+			wakeCur = 1 - wakeCur;
+			const next = wake[wakeCur];
+			gl!.activeTexture(gl!.TEXTURE6);
+			gl!.bindTexture(gl!.TEXTURE_2D, null);
+			gl!.activeTexture(gl!.TEXTURE3);
+			gl!.bindTexture(gl!.TEXTURE_2D, prev.tex);
+			gl!.bindFramebuffer(gl!.FRAMEBUFFER, next.fbo);
+			gl!.viewport(0, 0, wakeW, wakeH);
+			gl!.useProgram(wakeP.p);
+			gl!.uniform1f(wakeP.u('uDecay'), Math.exp(-dt / (WAKE_TRAIL_MS / 3)));
+			const on = hover.b && hover.fresh;
+			gl!.uniform1f(wakeP.u('uOn'), on ? 1 : 0);
+			if (on) {
+				const a = hover.a ?? hover.b!;
+				gl!.uniform2f(wakeP.u('uA'), a[0], a[1]);
+				gl!.uniform2f(wakeP.u('uB'), hover.b![0], hover.b![1]);
+				gl!.uniform2f(wakeP.u('uVel'), hover.vel[0], hover.vel[1]);
+				hover.a = hover.b;
+				hover.fresh = false;
+			}
+			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
+			gl!.bindTexture(gl!.TEXTURE_2D, null);
+			gl!.bindFramebuffer(gl!.FRAMEBUFFER, null);
 		}
 
 		// warp distances are tuned for a ~700px stage, shrink them on phones
@@ -292,7 +378,30 @@
 				gl!.framebufferTexture2D(gl!.FRAMEBUFFER, gl!.COLOR_ATTACHMENT0, gl!.TEXTURE_2D, f.tex, 0);
 			}
 			gl!.bindFramebuffer(gl!.FRAMEBUFFER, null);
+			// wake buffers start empty at the new size
+			wakeW = Math.max(1, Math.round(r.width / WAKE_DIV));
+			wakeH = Math.max(1, Math.round(r.height / WAKE_DIV));
+			gl!.activeTexture(gl!.TEXTURE6);
+			for (const f of wake) {
+				gl!.bindTexture(gl!.TEXTURE_2D, f.tex);
+				gl!.texImage2D(
+					gl!.TEXTURE_2D,
+					0,
+					gl!.RGBA8,
+					wakeW,
+					wakeH,
+					0,
+					gl!.RGBA,
+					gl!.UNSIGNED_BYTE,
+					null
+				);
+				gl!.bindFramebuffer(gl!.FRAMEBUFFER, f.fbo);
+				gl!.framebufferTexture2D(gl!.FRAMEBUFFER, gl!.COLOR_ATTACHMENT0, gl!.TEXTURE_2D, f.tex, 0);
+			}
+			gl!.bindFramebuffer(gl!.FRAMEBUFFER, null);
 			maskKey = '';
+			brainKey = '';
+			drawGlyphs();
 			drawName();
 		}
 
@@ -377,17 +486,25 @@
 			const ink = hex(cssVar('--ink'));
 			const paper = hex(cssVar('--paper'));
 
-			// brain, dithered, into its low-res target
-			gl!.bindFramebuffer(gl!.FRAMEBUFFER, brainT!.fbo);
-			gl!.viewport(0, 0, brainW, brainH);
-			setView(main, cam, pl, brainW, brainH);
-			gl!.uniform1f(main.u('uBeat'), beat);
-			gl!.uniform1f(main.u('uDark'), theme.current === 'dark' ? 1 : 0);
-			gl!.uniform3fv(main.u('uInk'), ink);
-			gl!.uniform3fv(main.u('uPaper'), paper);
-			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
+			// brain, dithered, into its low-res target. skipped when only the wake moved
+			const dark = theme.current === 'dark' ? 1 : 0;
+			const bk = [yaw, pitch, k, mode, brainW, brainH, beat, dark].join();
+			if (bk !== brainKey) {
+				brainKey = bk;
+				gl!.activeTexture(gl!.TEXTURE4);
+				gl!.bindTexture(gl!.TEXTURE_2D, null);
+				gl!.bindFramebuffer(gl!.FRAMEBUFFER, brainT!.fbo);
+				gl!.viewport(0, 0, brainW, brainH);
+				setView(main, cam, pl, brainW, brainH);
+				gl!.uniform1f(main.u('uBeat'), beat);
+				gl!.uniform1f(main.u('uDark'), dark);
+				gl!.drawArrays(gl!.TRIANGLES, 0, 3);
+				updateField(cam, pl);
+			}
 
-			updateField(cam, pl);
+			const wakeLive = now < hover.until;
+			if (wakeLive) updateWake(now);
+			lastFrame = now;
 
 			// composite at full res: brain dots on top, lensed name behind
 			gl!.bindFramebuffer(gl!.FRAMEBUFFER, null);
@@ -398,7 +515,12 @@
 			gl!.bindTexture(gl!.TEXTURE_2D, field[3].tex);
 			gl!.activeTexture(gl!.TEXTURE4);
 			gl!.bindTexture(gl!.TEXTURE_2D, brainT!.tex);
+			gl!.activeTexture(gl!.TEXTURE6);
+			gl!.bindTexture(gl!.TEXTURE_2D, wake[wakeCur].tex);
+			gl!.activeTexture(gl!.TEXTURE7);
+			gl!.bindTexture(gl!.TEXTURE_2D, glyphTex);
 			gl!.useProgram(comp.p);
+			gl!.uniform1f(comp.u('uDpr'), dpr);
 			const kick = reduced ? 0 : BEAT_KICK * beatEnvelope(now);
 			gl!.uniform1f(comp.u('uLens'), (LENS_STRENGTH + kick) * lensScale() * dpr);
 			gl!.uniform2f(comp.u('uRes'), canvas.width, canvas.height);
@@ -419,7 +541,7 @@
 				dirty = true;
 			}
 			const beat = beatPhase(now);
-			if (beat >= 0 || lastBeat >= 0) dirty = true;
+			if (beat >= 0 || lastBeat >= 0 || now < hover.until) dirty = true;
 			lastBeat = beat;
 			if (dirty) {
 				draw(beat, now);
@@ -460,12 +582,17 @@
 				gl.deleteTexture(f.tex);
 			}
 			for (const t of [volTex, nameTex]) if (t) gl.deleteTexture(t);
+			for (const f of wake) {
+				gl.deleteFramebuffer(f.fbo);
+				gl.deleteTexture(f.tex);
+			}
+			if (glyphTex) gl.deleteTexture(glyphTex);
 			if (brainT) {
 				gl.deleteFramebuffer(brainT.fbo);
 				gl.deleteTexture(brainT.tex);
 			}
 			if (buf) gl.deleteBuffer(buf);
-			for (const pr of [main, mask, blur, comp]) if (pr) gl.deleteProgram(pr.p);
+			for (const pr of [main, mask, blur, comp, wakeP]) if (pr) gl.deleteProgram(pr.p);
 			gl.getExtension('WEBGL_lose_context')?.loseContext();
 		};
 	});
@@ -476,6 +603,46 @@
 	let drag: { x: number; y: number; yaw: number; pitch: number; moved: boolean } | null = null;
 	let pinch: { y: number; k: number } | null = null;
 	let dragging = $state(false);
+
+	// mouse hover feeds the ascii wake. positions are css px from the canvas' bottom left
+	type P2 = [number, number];
+	const hover = {
+		a: null as P2 | null,
+		b: null as P2 | null,
+		vel: [0, 0] as P2,
+		t: 0,
+		fresh: false,
+		until: 0
+	};
+
+	function onHover(e: PointerEvent) {
+		if (e.pointerType === 'touch' || drag || pinch) return;
+		const r = canvas.getBoundingClientRect();
+		const p: P2 = [e.clientX - r.left, r.height - (e.clientY - r.top)];
+		const now = performance.now();
+		if (hover.b) {
+			const dt = Math.max(1, now - hover.t);
+			const dx = p[0] - hover.b[0];
+			const dy = p[1] - hover.b[1];
+			const d = Math.hypot(dx, dy);
+			if (d < 0.5) return;
+			// direction, scaled up to 1 by speed (px per ms)
+			const sp = Math.min(1, d / dt / 0.8);
+			hover.vel = [(dx / d) * sp, (dy / d) * sp];
+		} else {
+			hover.a = null;
+		}
+		hover.b = p;
+		hover.t = now;
+		hover.fresh = true;
+		hover.until = now + WAKE_TRAIL_MS * 1.3;
+	}
+
+	function onLeave() {
+		hover.a = null;
+		hover.b = null;
+		hover.fresh = false;
+	}
 
 	const avgY = () => [...pointers.values()].reduce((s, p) => s + p.y, 0) / pointers.size;
 
@@ -496,6 +663,7 @@
 	}
 
 	function onMove(e: PointerEvent) {
+		onHover(e);
 		if (!pointers.has(e.pointerId)) return;
 		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 		if (pinch && pointers.size >= 2) {
@@ -569,6 +737,7 @@
 			onpointermove={onMove}
 			onpointerup={onUp}
 			onpointercancel={onUp}
+			onpointerleave={onLeave}
 			onwheel={onWheel}
 			onkeydown={onKey}
 		></canvas>

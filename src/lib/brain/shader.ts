@@ -129,22 +129,51 @@ void main() {
   }
 
   float dens = uDark > .5 ? .06 + .88 * lum : 1. - .86 * lum;
-  o = vec4(dens > bay(ivec2(gl_FragCoord.xy)) ? uInk : uPaper, 1.);
+  // r: dithered ink bit, g: raw ink density for the ascii wake, a: hit
+  o = vec4(dens > bay(ivec2(gl_FragCoord.xy)) ? 1. : 0., clamp(dens, 0., 1.), 0., 1.);
 }`;
 
 // full-res pass: crisp brain dots on top, smooth lensed name behind
 export const compositeFragment = `#version 300 es
 precision highp float;
-uniform sampler2D uBrain, uField, uName, uGapField;
+uniform sampler2D uBrain, uField, uName, uGapField, uWake, uGlyphs;
 uniform vec3 uInk, uPaper;
 uniform vec2 uRes;
-uniform float uLens, uGapLevel, uNameOpacity;
+uniform float uLens, uGapLevel, uNameOpacity, uDpr, uCell, uPull, uGlyphN;
 out vec4 o;
+
+float hash(vec2 c) { return fract(sin(dot(c, vec2(12.9898, 78.233))) * 43758.5453); }
 
 void main() {
   vec2 uv = gl_FragCoord.xy / uRes;
+
+  // ascii wake: where the cursor passed, brain cells turn into glyphs dragged along its path
+  vec4 wk = texture(uWake, uv);
+  float w = wk.r;
+  if (w > .02) {
+    vec2 vel = wk.gb * 2. - 1.;
+    vec2 pc = gl_FragCoord.xy / uDpr - vel * uPull * w;
+    vec2 cell = floor(pc / uCell);
+    // each cell flips at its own level, so the trail dissolves unevenly
+    if (w > .12 + .55 * hash(cell)) {
+      vec4 bc = texture(uBrain, (cell + .5) * uCell * uDpr / uRes);
+      if (bc.a > .5) {
+        // keep the cell's overall tone: dense spots get paper glyphs on ink
+        float d = bc.g;
+        bool inv = d > .5;
+        // lean toward heavier glyphs so the trail actually reads
+        float t = clamp((inv ? (1. - d) * 2. : d * 2.) * 1.5 + .3, 0., 1.);
+        float gi = min(floor(t * uGlyphN), uGlyphN - 1.);
+        vec2 f = fract(pc / uCell);
+        float cov = texture(uGlyphs, vec2((gi + f.x) / uGlyphN, 1. - f.y)).a;
+        o = vec4(inv ? mix(uInk, uPaper, cov) : mix(uPaper, uInk, cov), 1.);
+        return;
+      }
+    }
+  }
+
   vec4 b = texture(uBrain, uv);
-  if (b.a > .5) { o = vec4(b.rgb, 1.); return; }
+  if (b.a > .5) { o = vec4(mix(uPaper, uInk, b.r), 1.); return; }
 
   float M = texture(uField, uv).r;
   vec2 e = 1.5 / vec2(textureSize(uField, 0));
@@ -160,4 +189,34 @@ void main() {
   float gp = texture(uGapField, uv).r;
   a *= 1. - smoothstep(uGapLevel * .7, uGapLevel, gp);
   o = vec4(mix(uPaper, uInk, a * uNameOpacity), 1.);
+}`;
+
+// cursor wake: r = strength, gb = motion direction. decays each frame, stamped along the cursor's path
+export const wakeFragment = `#version 300 es
+precision highp float;
+uniform sampler2D uPrev;
+uniform vec2 uA, uB, uVel;
+uniform float uDecay, uReach, uDiv, uOn;
+out vec4 o;
+
+float seg(vec2 p, vec2 a, vec2 b) {
+  vec2 ab = b - a;
+  float t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0., 1.);
+  return length(p - a - ab * t);
+}
+
+void main() {
+  vec4 pr = texture(uPrev, gl_FragCoord.xy / vec2(textureSize(uPrev, 0)));
+  // the subtraction keeps 8-bit values from getting stuck just above zero
+  float I = max(pr.r * uDecay - .004, 0.);
+  vec2 v = pr.gb * 2. - 1.;
+  if (uOn > .5) {
+    float s = 1. - smoothstep(uReach * .3, uReach, seg(gl_FragCoord.xy * uDiv, uA, uB));
+    if (s > 0.) {
+      v = mix(v, uVel, s);
+      I = max(I, s);
+    }
+  }
+  if (I <= 0.) v = vec2(0.);
+  o = vec4(I, v * .5 + .5, 1.);
 }`;
