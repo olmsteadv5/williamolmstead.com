@@ -66,8 +66,8 @@
 	const FLIP_MS = 340; // turning the brain past side-on swings the cut around to the other side
 	const SCATTER_SPEED = 0.0012; // cut speed (k per ms) where the cut face's dots are fully scattered
 	const SETTLE_RELEASE = 0.18; // how fast the cut's measured speed lets go (drives the flinch)
-	const SCATTER_HOLD_MS = 220; // the cut face stays scattered this long after the cut slows...
-	const SCATTER_FADE_MS = 700; // ...then falls back into the pattern over this long
+	const SCATTER_HOLD_MS = 120; // the cut face stays scattered this long after the cut slows...
+	const SCATTER_FADE_MS = 450; // ...then falls back into the pattern over this long
 	const FLINCH_MS = 420; // ...and the gap around the brain briefly opens and closes
 	const FLINCH = 0.45; // how much the gap opens
 	const LEAN_EASE_MS = 200; // letters swelling toward the cursor
@@ -888,7 +888,9 @@
 				scatter = Math.max(want, scatter - frameMs / SCATTER_FADE_MS);
 			if (scatter < 1e-3) scatter = 0;
 			const settle = reduced ? 1 : 1 - scatter;
-			const seed = Math.floor((k + morphT) * 900) % 97;
+			// a fresh scatter for each scan slice the cut crosses (and through a plane morph)
+			const axisN = vol.dims[mode === 'sag' ? 0 : mode === 'cor' ? 1 : 2];
+			const seed = (Math.floor(k * axisN) + Math.floor(morphT * 40) * 1000) % 65536;
 			const ft = (now - flinchAt) / FLINCH_MS;
 			const flinch = ft >= 0 && ft < 1 ? Math.sin(Math.PI * Math.min(1, ft * 2.2)) * (1 - ft) : 0;
 			const probePh = probe ? (now - probe.t0) / PROBE_MS : -1;

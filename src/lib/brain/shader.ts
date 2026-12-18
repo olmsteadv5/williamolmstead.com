@@ -169,7 +169,11 @@ void main() {
   float th = bay(ivec2(gl_FragCoord.xy));
   // while slicing, the fresh cut face is loose random dots that fall into the ordered pattern once you stop
   if (kind == 2 && uSettle < 1.) {
-    float rnd = fract(sin(dot(gl_FragCoord.xy + uSeed, vec2(12.9898, 78.233))) * 43758.5453);
+    // integer hash with the seed mixed in, so a new seed is a whole new pattern rather than the old one shifted
+    uvec2 ip = uvec2(gl_FragCoord.xy);
+    uint h = ip.x * 1973u + ip.y * 9277u + uint(uSeed) * 26699u + 1u;
+    h ^= h >> 16; h *= 0x7feb352du; h ^= h >> 15; h *= 0x846ca68bu; h ^= h >> 16;
+    float rnd = float(h) / 4294967295.;
     th = mix(rnd, th, uSettle * uSettle);
   }
   // r: dithered ink bit, g: raw ink density for the ascii wake, a: hit
