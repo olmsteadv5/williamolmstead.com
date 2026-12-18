@@ -6,7 +6,6 @@
 		camera,
 		clamp,
 		cutPlane,
-		sideFacing,
 		loadVolume,
 		mmToBox,
 		modes,
@@ -21,7 +20,7 @@
 	const LENS_STRENGTH = 110; // max push of the letters near the outline
 	const LENS_RADIUS = 48; // blur sigma of the brain mask, sets how far the bend reaches
 	const GAP = 0.4; // mask level where letters stop; the outline itself sits at 0.5
-	const NAME_DENSITY = 0.28; // ink coverage of the letters, 0..1
+	const NAME_OPACITY = 0.28; // solid letters, mixed this far from paper toward ink
 	const BEAT_KICK = 30; // extra push on each heartbeat
 	const BEAT_KICK_MS = 300;
 	const MASK_DIV = 4; // mask is this many times smaller than the canvas
@@ -45,17 +44,10 @@
 	let yaw = 155;
 	let pitch = 18;
 	let k = 0.3;
-	let side = 1;
 	let dirty = true;
 
-	function lockSide() {
-		side = sideFacing(mode, camera(yaw, pitch));
-	}
-
-	// starting a fresh cut picks the side you're looking from
 	function setCut(next: number) {
 		next = clamp(next, 0, 1);
-		if (k <= 0.001 && next > 0.001) lockSide();
 		k = next;
 		touched = true;
 		dirty = true;
@@ -67,7 +59,6 @@
 
 	function setMode(m: Mode) {
 		mode = m;
-		lockSide();
 		touched = true;
 		dirty = true;
 	}
@@ -193,7 +184,7 @@
 			gl!.uniform1i(main.u('uName'), 2);
 			gl!.uniform3fv(main.u('uBS'), mmToBox(vol, [0, -28, -36]));
 			gl!.uniform1f(main.u('uGap'), GAP);
-			gl!.uniform1f(main.u('uNameDens'), NAME_DENSITY);
+			gl!.uniform1f(main.u('uNameOpacity'), NAME_OPACITY);
 			gl!.useProgram(blur.p);
 			gl!.uniform1i(blur.u('uSrc'), 3);
 		}
@@ -286,7 +277,7 @@
 
 		// mask + blur, only when the silhouette can have changed
 		function updateField(cam: ReturnType<typeof camera>, pl: ReturnType<typeof cutPlane>) {
-			const key = [yaw, pitch, k, mode, side, canvas.width, canvas.height].join();
+			const key = [yaw, pitch, k, mode, canvas.width, canvas.height].join();
 			if (key === maskKey) return;
 			maskKey = key;
 			gl!.viewport(0, 0, maskW, maskH);
@@ -317,7 +308,7 @@
 
 		function draw(beat: number, now: number) {
 			const cam = camera(yaw, pitch);
-			const pl = cutPlane(mode, cam, vol.half, k, side);
+			const pl = cutPlane(mode, cam, vol.half, k);
 			updateField(cam, pl);
 
 			gl!.viewport(0, 0, canvas.width, canvas.height);
@@ -366,7 +357,6 @@
 				ro = new ResizeObserver(resize);
 				ro.observe(stage);
 				resize();
-				lockSide();
 				// redraw the name once the real font is in
 				document.fonts
 					.load(`${NAME_WEIGHT} 100px ${FONT}`)

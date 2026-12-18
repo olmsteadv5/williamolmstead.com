@@ -86,13 +86,13 @@ void main() {
   o = vec4(s / w, 0., 0., 1.);
 }`;
 
-// brain on top, lensed name behind it, everything dithered to two inks
+// dithered brain on top, solid lensed name behind it
 export const fragment = `#version 300 es
 ${march}
 precision highp sampler2D;
 uniform sampler2D uField, uName;
 uniform vec3 uInk, uPaper, uBS;
-uniform float uBeat, uDark, uLens, uGap, uNameDens;
+uniform float uBeat, uDark, uLens, uGap, uNameOpacity;
 out vec4 o;
 
 // 8x8 bayer threshold
@@ -122,7 +122,7 @@ void main() {
     vec2 off = uLens * dir * smoothstep(0., .5, M) * (1. - M);
     vec2 q = (gl_FragCoord.xy + off) / uRes;
     float a = texture(uName, vec2(q.x, 1. - q.y)).a;
-    o = vec4(a * uNameDens > th ? uInk : uPaper, 1.);
+    o = vec4(mix(uPaper, uInk, a * uNameOpacity), 1.);
     return;
   }
 

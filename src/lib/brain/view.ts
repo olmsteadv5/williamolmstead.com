@@ -64,24 +64,15 @@ export function camera(yaw: number, pitch: number) {
 const axis = (mode: Mode): Vec3 =>
 	mode === 'sag' ? [1, 0, 0] : mode === 'cor' ? [0, 1, 0] : [0, 0, 1];
 
-// which side of the axis the camera is on right now; the cut peels from there
-export function sideFacing(mode: Mode, cam: ReturnType<typeof camera>) {
-	return dot(axis(mode), cam.c) >= 0 ? 1 : -1;
-}
-
-// k in [0,1]: 0 = uncut, 1 = cut all the way through. side stays fixed so turning around doesn't flip the cut
-export function cutPlane(
-	mode: Mode,
-	cam: ReturnType<typeof camera>,
-	half: Vec3,
-	k: number,
-	side: number
-) {
+// k in [0,1]: 0 = uncut, 1 = cut all the way through
+export function cutPlane(mode: Mode, cam: ReturnType<typeof camera>, half: Vec3, k: number) {
 	let n: Vec3;
 	if (mode === 'view') n = cam.c;
 	else {
 		const a = axis(mode);
-		n = [a[0] * side, a[1] * side, a[2] * side];
+		// flip so the cut always peels toward the viewer
+		const s = dot(a, cam.c) >= 0 ? 1 : -1;
+		n = [a[0] * s, a[1] * s, a[2] * s];
 	}
 	const ext = Math.abs(n[0]) * half[0] + Math.abs(n[1]) * half[1] + Math.abs(n[2]) * half[2];
 	return { n, ext, d: ext * (1 - 2 * k) };
