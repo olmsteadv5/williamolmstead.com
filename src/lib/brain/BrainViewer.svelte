@@ -31,7 +31,7 @@
 	const GAP_SIGMAS = 1.17; // ...which is this many blur sigmas outside the outline
 	const NAME_OPACITY = 1; // 1 = full ink, lower fades the letters toward the paper
 	const BEAT_KICK = 18; // extra push on each heartbeat
-	const FRINGE = 0.1; // color split along bent edges, as a fraction of how far they're pushed (0 = off)
+	const FRINGE = 0.14; // color split along bent edges, as a fraction of how far they're pushed (0 = off)
 
 	// ascii wake tunables (css px unless noted)
 	const WAKE_REACH = 56; // how wide a path the cursor leaves

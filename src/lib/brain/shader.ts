@@ -183,14 +183,24 @@ void main() {
   vec2 dir = length(g) > 1e-6 ? normalize(g) : vec2(0);
   // pull samples from toward the brain, so letters bulge outward near the edge
   vec2 off = uLens * dir * smoothstep(0., .5, M) * (1. - M);
-  // red pushed a little further, blue a little less: a lens-like color split that only shows where letters bend
-  vec2 qr = (gl_FragCoord.xy + off * (1. + uFringe)) / uRes;
-  vec2 qg = (gl_FragCoord.xy + off) / uRes;
-  vec2 qb = (gl_FragCoord.xy + off * (1. - uFringe)) / uRes;
-  vec3 a = vec3(
-    texture(uName, vec2(qr.x, 1. - qr.y)).a,
-    texture(uName, vec2(qg.x, 1. - qg.y)).a,
-    texture(uName, vec2(qb.x, 1. - qb.y)).a);
+  // lens-like color split along bent edges: many taps spread from red (pushed further)
+  // to blue (pushed less), each weighted by a broad smooth hue so the bands blend into one gradient
+  vec3 a;
+  float spread = length(off) * uFringe;
+  if (spread < .25) {
+    vec2 q = (gl_FragCoord.xy + off) / uRes;
+    a = vec3(texture(uName, vec2(q.x, 1. - q.y)).a);
+  } else {
+    vec3 acc = vec3(0.), wsum = vec3(0.);
+    for (int i = 0; i < 16; i++) {
+      float t = (float(i) + .5) / 16.;
+      vec3 w = exp(-pow((vec3(t) - vec3(.15, .5, .85)) / .3, vec3(2.)));
+      vec2 q = (gl_FragCoord.xy + off * (1. + uFringe * (1. - 2. * t))) / uRes;
+      acc += w * texture(uName, vec2(q.x, 1. - q.y)).a;
+      wsum += w;
+    }
+    a = acc / wsum;
+  }
   // thin empty gap that hugs the outline, dips included
   float gp = texture(uGapField, uv).r;
   a *= (1. - smoothstep(uGapLevel * .7, uGapLevel, gp)) * uNameOpacity;
