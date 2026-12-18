@@ -145,7 +145,7 @@ precision highp float;
 uniform sampler2D uBrain, uField, uName, uGapField, uWake, uGlyphs;
 uniform vec3 uInk, uPaper;
 uniform vec2 uRes;
-uniform float uLens, uGapLevel, uNameOpacity, uFringe, uDpr, uCell, uPull, uGlyphN;
+uniform float uLens, uGapLevel, uNameOpacity, uFringe, uDpr, uCell, uPull, uGlyphN, uNameWake;
 out vec4 o;
 
 float hash(vec2 c) { return fract(sin(dot(c, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -189,6 +189,8 @@ void main() {
   vec2 dir = length(g) > 1e-6 ? normalize(g) : vec2(0);
   // pull samples from toward the brain, so letters bulge outward near the edge
   vec2 off = uLens * dir * smoothstep(0., .5, M) * (1. - M);
+  // the hover trail drags the letters a little too
+  off -= (wk.gb * 2. - 1.) * wk.r * uNameWake;
   // lens-like color split along bent edges: many taps spread from red (pushed further)
   // to blue (pushed less), each weighted by a broad smooth hue so the bands blend into one gradient
   vec3 a;

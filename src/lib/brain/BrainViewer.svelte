@@ -24,6 +24,8 @@
 		type Volume
 	} from './view';
 	import { heart, beatPhase, beatEnvelope } from './heart.svelte';
+	import Rolling from './Rolling.svelte';
+	import { replaceState } from '$app/navigation';
 	import { theme, toggleTheme } from '../theme.svelte';
 
 	// lensed name tunables (css px unless noted)
@@ -43,6 +45,9 @@
 	const GLYPH_CELL = 9; // size of one glyph cell
 	const GLYPHS = ' .:-=+*#%@'; // sparse to dense, picked by the brain's shading
 	const WAKE_DIV = 4; // wake buffer is this many css px per texel
+	const NAME_WAKE = 8; // how far the trail nudges the name, much gentler than the brain
+	const GLIDE_MS = 140; // scroll momentum on the cut: higher glides longer
+	const HASH_DELAY_MS = 400; // wait this long after the view settles before updating the link
 	const DOT = 2; // css px per brain dither dot
 	const MAX_DPR = 2;
 	const MASK_DIV = 2; // mask is this many times smaller than the brain buffer
@@ -81,6 +86,7 @@
 	// once you've turned the brain yourself, it stops drifting and following the cursor
 	let rotated = false;
 	let probe: { p: Vec3; t0: number } | null = null;
+	let kVel = 0; // cut speed from scrolling, in k per ms
 	const cursor = { nx: 0, ny: 0, inside: false };
 	// set up in onMount once the volume is in: what's under a screen point, and the current plane
 	let pickAt: ((cx: number, cy: number) => ReturnType<typeof pick>) | null = null;
@@ -558,6 +564,7 @@
 			gl!.bindTexture(gl!.TEXTURE_2D, glyphTex);
 			gl!.useProgram(comp.p);
 			gl!.uniform1f(comp.u('uDpr'), dpr);
+			gl!.uniform1f(comp.u('uNameWake'), NAME_WAKE * dpr);
 			const kick = reduced ? 0 : BEAT_KICK * beatEnvelope(now);
 			// less brain left, less bend
 			const mass = LENS_MIN_MASS + (1 - LENS_MIN_MASS) * keptFraction(tissue, pl);
@@ -567,9 +574,62 @@
 			gl!.uniform3fv(comp.u('uPaper'), paper);
 			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
 
+			if (touched) {
+				const h = hashFor(pl);
+				if (h !== lastHash && h !== pendingHash) {
+					pendingHash = h;
+					hashAt = now + HASH_DELAY_MS;
+				}
+			}
+
 			const r = readout(mode, vol, pl, k);
 			readName = r.name;
 			readDetail = r.detail;
+		}
+
+		// slice link: #sag-36@155,18 is mode, slice number, then yaw,pitch. the view plane stores % deep
+		let lastHash = '';
+		let pendingHash: string | null = null;
+		let hashAt = 0;
+		const axisOf = (m: Mode) => (m === 'sag' ? 0 : m === 'cor' ? 1 : 2);
+
+		function hashFor(pl: ReturnType<typeof cutPlane>) {
+			let pos: number;
+			if (mode === 'view') pos = Math.round(k * 100);
+			else {
+				const i = axisOf(mode);
+				const tx = (pl.n[i] * pl.d) / (2 * vol.half[i]) + 0.5;
+				pos = clamp(Math.round(tx * vol.dims[i]), 0, vol.dims[i]);
+			}
+			const y = Math.round(((yaw % 360) + 360) % 360);
+			return `#${mode}-${pos}@${y},${Math.round(pitch)}`;
+		}
+
+		function applyHash(h: string) {
+			const m = /^#(sag|cor|axi|view)-(\d+)(?:@(-?\d+),(-?\d+))?$/.exec(h);
+			if (!m) return false;
+			mode = m[1] as Mode;
+			if (m[3] !== undefined) {
+				yaw = +m[3];
+				pitch = clamp(+m[4], -80, 80);
+			}
+			const pos = +m[2];
+			if (mode === 'view') k = clamp(pos / 100, 0, 1);
+			else {
+				// undo the readout's math: the cut peels from whichever side the camera is on
+				const i = axisOf(mode);
+				const s = camera(yaw, pitch).c[i] >= 0 ? 1 : -1;
+				k = clamp((1 - s * ((2 * pos) / vol.dims[i] - 1)) / 2, 0, 1);
+			}
+			kVel = 0;
+			rotated = true;
+			touched = true;
+			dirty = true;
+			return true;
+		}
+
+		function onHashChange() {
+			if (location.hash !== lastHash && applyHash(location.hash)) lastHash = location.hash;
 		}
 
 		const t0 = performance.now();
@@ -593,6 +653,24 @@
 				}
 			}
 			if (probe) dirty = true;
+			// scroll momentum
+			if (kVel !== 0) {
+				const nk = clamp(k + kVel * dt, 0, 1);
+				if (nk === 0 || nk === 1) kVel = 0;
+				k = nk;
+				kVel *= Math.exp(-dt / GLIDE_MS);
+				if (Math.abs(kVel) < 1e-6) kVel = 0;
+				dirty = true;
+			}
+			if (pendingHash && now >= hashAt) {
+				lastHash = pendingHash;
+				pendingHash = null;
+				try {
+					replaceState(lastHash, {});
+				} catch {
+					// router not ready yet, next change will catch up
+				}
+			}
 			const beat = beatPhase(now);
 			if (beat >= 0 || lastBeat >= 0 || now < hover.until) dirty = true;
 			lastBeat = beat;
@@ -619,6 +697,9 @@
 						if (!gone) drawName();
 					});
 				tissue = tissuePoints(vol);
+				// a shared link lands on its exact slice and angle
+				if (applyHash(location.hash)) lastHash = location.hash;
+				addEventListener('hashchange', onHashChange);
 				pickAt = (cx, cy) => {
 					const r = canvas.getBoundingClientRect();
 					const fx = (cx - r.left) / r.width;
@@ -637,6 +718,7 @@
 
 		return () => {
 			gone = true;
+			removeEventListener('hashchange', onHashChange);
 			pickAt = null;
 			cancelAnimationFrame(raf);
 			ro?.disconnect();
@@ -734,6 +816,7 @@
 		if (!pointers.has(e.pointerId)) return;
 		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 		if (pinch && pointers.size >= 2) {
+			kVel = 0;
 			setCut(pinch.k - (avgY() - pinch.y) * 0.003);
 			touched = true;
 			dirty = true;
@@ -780,9 +863,12 @@
 	function onWheel(e: WheelEvent) {
 		e.preventDefault();
 		const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
-		setCut(k + e.deltaY * unit * 0.0006);
+		const dk = e.deltaY * unit * 0.0006;
 		touched = true;
 		dirty = true;
+		// glide: same total travel as before, eased out over GLIDE_MS
+		if (matchMedia('(prefers-reduced-motion: reduce)').matches) setCut(k + dk);
+		else kVel += dk / GLIDE_MS;
 	}
 
 	function onKey(e: KeyboardEvent) {
@@ -796,6 +882,7 @@
 		if (!s) return;
 		e.preventDefault();
 		if (s[0]) rotated = true;
+		kVel = 0;
 		yaw += s[0];
 		setCut(k + s[1]);
 		touched = true;
@@ -860,7 +947,7 @@
 						/>
 					</svg>
 				{/key}
-				<span class="bpm">{heart.bpm}</span>
+				<span class="bpm"><Rolling value={heart.bpm} dir={heart.trend} /></span>
 			</button>
 			<button
 				type="button"

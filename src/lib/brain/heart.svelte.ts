@@ -2,15 +2,40 @@
 export const heart = $state({
 	on: true,
 	bpm: 64,
+	trend: 1, // +1 if the last bpm change went up, -1 if down
 	live: false,
 	lastBeat: -Infinity // performance.now() of the latest beat
 });
+
+// use this for every bpm change, live data included, so the display knows which way to roll
+export function setBpm(v: number) {
+	v = Math.round(v);
+	if (v === heart.bpm) return;
+	heart.trend = v > heart.bpm ? 1 : -1;
+	heart.bpm = v;
+}
+
+// simulated heart: drifts a beat or two now and then, pulled back toward 64
+function wander() {
+	if (Math.random() > 0.3) return;
+	const pull = (64 - heart.bpm) * 0.25;
+	setBpm(
+		Math.min(
+			74,
+			Math.max(
+				56,
+				heart.bpm + Math.sign(Math.random() - 0.5 + pull * 0.2) * (1 + Math.round(Math.random()))
+			)
+		)
+	);
+}
 
 const RING_MS = 500;
 let next = 0;
 
 export function beat(now = performance.now()) {
 	heart.lastBeat = now;
+	if (!heart.live) wander();
 	next = now + 60000 / heart.bpm;
 }
 

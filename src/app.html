@@ -5,11 +5,17 @@
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="text-scale" content="scale" />
 		<script>
-			// set the saved theme before first paint
-			try {
-				const t = localStorage.getItem('theme');
-				if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
-			} catch {}
+			// theme before first paint: the visitor's saved choice, else dark from 7pm to 7am
+			(() => {
+				let t = null;
+				try {
+					t = localStorage.getItem('theme');
+				} catch {}
+				const h = new Date().getHours();
+				const night = h >= 19 || h < 7;
+				document.documentElement.dataset.theme =
+					t === 'light' || t === 'dark' ? t : night ? 'dark' : 'light';
+			})();
 		</script>
 		%sveltekit.head%
 	</head>
