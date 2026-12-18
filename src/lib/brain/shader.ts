@@ -155,7 +155,9 @@ void main() {
     float band = exp(-pow((rr - front) / .045, 2.));
     // a soft wake just behind the front so it reads as a wave, not a line
     float tail = smoothstep(front - .16, front, rr) * step(rr, front) * .35;
-    lum += .34 * (1. - uBeat) * (band + tail) * shield;
+    // brightest when it reaches the edge, the same moment the letters, cut, dot and tab icon peak
+    float amp = pow(sin(3.14159 * uBeat), 1.5);
+    lum += .4 * amp * (band + tail) * shield;
   }
   // a ring from wherever you clicked, outer surface only like the heartbeat
   if (uProbe.w >= 0. && kind == 1) {

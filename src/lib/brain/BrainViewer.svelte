@@ -116,6 +116,7 @@
 	const FOLLOW_YAW = 22; // degrees the brain turns toward the cursor, edge to edge
 	const FOLLOW_PITCH = 12;
 	const FOLLOW_MS = 400; // how lazily it follows
+	const SWAY_BEATS = 24; // with no cursor the brain sways once every this many heartbeats, in step with them
 	const TILT_RANGE = 20; // on phones: degrees of tilt that count as moving the cursor edge to edge
 	const PROBE_MS = 700; // how long the click ring takes to spread
 
@@ -1032,13 +1033,16 @@
 		let lastBeat = -1;
 		let lastLoop = t0;
 		let lastDraw = 0;
+		// idle sway phase, advanced in heartbeats so it moves in step with the pulse
+		let swayPhase = 0;
 		function loop(now: number) {
 			const dt = Math.min(64, now - lastLoop);
 			lastLoop = now;
+			swayPhase += ((dt * heart.bpm) / 60000 / SWAY_BEATS) * 2 * Math.PI;
 			// lean toward the cursor wherever it is on the page, or sway gently without one.
 			// held still mid-drag so the lean doesn't fight your hand
 			if (!reduced && !drag?.moved) {
-				const ty = cursor.inside ? cursor.nx * FOLLOW_YAW : Math.sin((now - t0) / 4000) * 12;
+				const ty = cursor.inside ? cursor.nx * FOLLOW_YAW : Math.sin(swayPhase) * 12;
 				const tp = cursor.inside ? cursor.ny * FOLLOW_PITCH : 0;
 				const a = 1 - Math.exp(-dt / FOLLOW_MS);
 				offYaw += (ty - offYaw) * a;
@@ -1192,6 +1196,8 @@
 					});
 				addEventListener('hashchange', onHashChange);
 				addEventListener('pointermove', trackCursor);
+				// touches on the brain are ours: no magnifier, selection or long-press menu
+				canvas.addEventListener('touchstart', blockTouch, { passive: false });
 				addEventListener('keydown', onDigit);
 				// phones: android sends tilt straight away, ios after askTilt on the first tap
 				if (matchMedia('(pointer: coarse)').matches) {
@@ -1233,6 +1239,7 @@
 			if (iconLink && iconBase) iconLink.href = iconBase;
 			removeEventListener('hashchange', onHashChange);
 			removeEventListener('pointermove', trackCursor);
+			canvas.removeEventListener('touchstart', blockTouch);
 			removeEventListener('keydown', onDigit);
 			removeEventListener('deviceorientation', onOrient);
 			removeEventListener('touchend', askTilt);
@@ -1347,14 +1354,16 @@
 	type OrientPerm = { requestPermission?: () => Promise<string> };
 	function askTilt() {
 		if (tilt.asked) return;
-		tilt.asked = true;
 		const D = (globalThis as unknown as { DeviceOrientationEvent?: OrientPerm })
 			.DeviceOrientationEvent;
-		D?.requestPermission?.()
+		if (!D?.requestPermission) return;
+		tilt.asked = true;
+		D.requestPermission()
 			.then((r) => {
 				if (r === 'granted') addEventListener('deviceorientation', onOrient);
 			})
-			.catch(() => {});
+			// not a gesture safari accepts (or a hiccup): let the next tap try again
+			.catch(() => (tilt.asked = false));
 	}
 
 	function onLeave() {
@@ -1441,6 +1450,8 @@
 	}
 
 	function onUp(e: PointerEvent) {
+		// ios grants tilt from a finger lifting, so ask here too
+		if (e.pointerType === 'touch') askTilt();
 		// letting go of a scan springs the cut back to where it was
 		const scanned = !!hold?.active;
 		if (scanned) scanBack = { from: k, to: hold!.k0, t0: performance.now() };
@@ -1482,6 +1493,10 @@
 		// glide: same total travel as before, eased out over GLIDE_MS
 		if (calm()) setCut(k + dk);
 		else kVel += dk / GLIDE_MS;
+	}
+
+	function blockTouch(e: TouchEvent) {
+		if (e.cancelable) e.preventDefault();
 	}
 
 	// theme switch: the new theme floods out from the brain with an ascii edge; the page flips halfway
@@ -1548,6 +1563,7 @@
 			onpointercancel={onUp}
 			onpointerleave={onLeave}
 			onwheel={onWheel}
+			oncontextmenu={(e) => e.preventDefault()}
 			onkeydown={onKey}
 		></canvas>
 		{#if status}
@@ -1642,6 +1658,10 @@
 
 <style>
 	main {
+		/* a long press is a scan, never a text selection */
+		user-select: none;
+		-webkit-user-select: none;
+		-webkit-touch-callout: none;
 		height: 100svh;
 		display: flex;
 		flex-direction: column;
