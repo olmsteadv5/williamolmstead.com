@@ -1,7 +1,7 @@
 @import 'tailwindcss';
 @import '@fontsource-variable/hanken-grotesk';
 @import '@fontsource-variable/familjen-grotesk';
-@import '@fontsource/syne-mono';
+@import '@fontsource-variable/mona-sans/wdth.css';
 @plugin '@tailwindcss/typography';
 
 :root {
@@ -11,6 +11,7 @@
 	--mute: #6b6963;
 	--line: #d9d5cc;
 	--acc: #2340ff;
+	--acc-block: #2340ff;
 }
 @media (prefers-color-scheme: dark) {
 	:root:not([data-theme='light']) {
@@ -20,6 +21,7 @@
 		--mute: #8f8d87;
 		--line: #2a2b30;
 		--acc: #8193ff;
+		--acc-block: #0f1df2;
 	}
 }
 :root[data-theme='dark'] {
@@ -29,6 +31,7 @@
 	--mute: #8f8d87;
 	--line: #2a2b30;
 	--acc: #8193ff;
+	--acc-block: #0f1df2;
 }
 
 body {

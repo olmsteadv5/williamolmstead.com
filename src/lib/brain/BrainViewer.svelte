@@ -62,9 +62,9 @@
 	const SCAN_SHORT = 'My 2019 MRI';
 	const HEART_SOURCE = 'Live · Oura Ring';
 	// the line's text is this fraction of the name block's width, so it keeps the same proportions at any zoom
-	const INFO_SIZE = 0.0144;
+	const INFO_SIZE = 0.0118;
 	const INFO_MIN = 7; // below this the line switches to short labels at INFO_SMALL px
-	const INFO_SMALL = 9.5;
+	const INFO_SMALL = 10.5;
 
 	// boot: a tiny preview types in as ascii, then resolves into dither once the full scan is in
 	const BOOT_TYPE_MS = 900; // ascii growing out from the center
@@ -1153,7 +1153,7 @@
 		font-size: 14px;
 	}
 
-	/* the strip under OLMSTEAD: hard-edged blocks, thin rules, key chips */
+	/* the strip under OLMSTEAD: condensed caps on flat blocks, one solid blue for the active plane */
 	.info {
 		position: absolute;
 		/* equal side columns keep the plane selector dead center */
@@ -1161,23 +1161,21 @@
 		grid-template-columns: 1fr auto 1fr;
 		align-items: center;
 		gap: 1em;
-		padding-top: 0.5em;
+		padding-top: 0.6em;
 		/* pulled in a little so the ends line up with the round O and D, not their bounding box */
 		padding-inline: 1.6%;
 		box-sizing: border-box;
-		font:
-			400 1em / 1 'Syne Mono',
-			ui-monospace,
-			monospace;
-		/* syne mono has one weight; a hairline stroke thickens it a touch */
-		-webkit-text-stroke: 0.023em currentColor;
+		font-family: 'Mona Sans Variable', system-ui, sans-serif;
+		font-weight: 500;
+		font-stretch: 75%;
+		line-height: 1;
 		text-transform: uppercase;
-		letter-spacing: 0.1em;
+		letter-spacing: 0.03em;
 		color: var(--ink);
 		white-space: nowrap;
 		pointer-events: none;
-		--rule: color-mix(in srgb, var(--ink) 22%, transparent);
-		--block: color-mix(in srgb, var(--ink) 7%, transparent);
+		--block: color-mix(in srgb, var(--ink) 6%, transparent);
+		--block-hover: color-mix(in srgb, var(--ink) 11%, transparent);
 	}
 	.info > * {
 		pointer-events: auto;
@@ -1195,66 +1193,72 @@
 		-webkit-tap-highlight-color: transparent;
 	}
 
-	/* thin-ruled box, square corners */
+	/* flat tinted block, barely rounded */
 	.chip {
 		display: inline-flex;
 		align-items: center;
-		gap: 0.7em;
-		height: 2.1em;
-		padding: 0 0.8em;
-		border: 1px solid var(--rule);
-		box-sizing: border-box;
+		gap: 0.65em;
+		padding: 0.6em 0.9em;
+		background: var(--block);
+		border-radius: 3px;
 	}
 	.scan {
 		justify-self: start;
 	}
 	.sq {
-		width: 0.45em;
-		height: 0.45em;
-		background: var(--acc);
+		width: 0.42em;
+		height: 0.42em;
+		background: var(--acc-block);
 	}
 
-	/* segmented selector: blocks butted together, the active one solid accent */
+	/* segmented selector: blocks butted together, the active one solid blue */
 	.planes {
 		justify-self: center;
 		display: inline-flex;
+		border-radius: 3px;
+		overflow: hidden;
 	}
 	.planes button {
 		display: inline-flex;
 		align-items: center;
-		gap: 0.7em;
-		height: 2.1em;
-		padding: 0 0.9em;
+		gap: 0.6em;
+		padding: 0.6em 0.9em;
 		background: var(--block);
-		color: var(--mute);
-		transition:
-			color 0.12s,
-			background-color 0.12s;
-	}
-	.planes button + button {
-		border-left: 1px solid var(--rule);
+		transition: background-color 0.12s;
 	}
 	.planes button:hover {
-		color: var(--ink);
+		background: var(--block-hover);
 	}
 	.planes button[aria-pressed='true'] {
-		background: var(--acc);
+		background: var(--acc-block);
 		color: #fff;
 	}
+	/* key hints, plain system mono like a keyboard legend */
 	kbd {
 		display: inline-grid;
 		place-items: center;
-		min-width: 1.3em;
-		height: 1.3em;
-		font: inherit;
-		font-size: 0.8em;
+		min-width: 1.35em;
+		height: 1.35em;
+		padding: 0 0.2em;
+		box-sizing: border-box;
+		font:
+			400 0.72em / 1 ui-monospace,
+			SFMono-Regular,
+			Menlo,
+			Consolas,
+			monospace;
 		letter-spacing: 0;
 		border: 1px solid currentColor;
-		opacity: 0.55;
+		border-radius: 2px;
+		opacity: 0.5;
 	}
 
 	.hr {
 		justify-self: end;
+		transition: background-color 0.12s;
+	}
+	.hr:hover {
+		background: var(--block-hover);
 	}
 	.num {
 		color: var(--ink);
@@ -1264,21 +1268,16 @@
 	}
 	/* live dot, blinks on each beat */
 	.dot {
-		width: 0.5em;
-		height: 0.5em;
+		width: 0.45em;
+		height: 0.45em;
 		border-radius: 50%;
-		background: var(--acc);
-	}
-	.hr:hover {
-		border-color: var(--ink);
-	}
-	.hr[aria-pressed='false'] .dot,
-	.hr[aria-pressed='false'] .num {
-		background-color: transparent;
-		color: var(--mute);
+		background: var(--acc-block);
 	}
 	.hr[aria-pressed='false'] .dot {
 		background: var(--mute);
+	}
+	.hr[aria-pressed='false'] .num {
+		color: var(--mute);
 	}
 	.dot.beat {
 		animation: thump 0.4s ease-out;
@@ -1293,7 +1292,7 @@
 	.short {
 		display: none;
 	}
-	/* narrow name block: short labels, no key chips */
+	/* narrow name block: short labels, no key hints */
 	.compact .long,
 	.compact kbd {
 		display: none;
