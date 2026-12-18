@@ -41,13 +41,13 @@
 	const WAKE_REACH = 56; // how wide a path the cursor leaves
 	const WAKE_TRAIL_MS = 1200; // how long the trail takes to settle back to dots
 	const WAKE_PULL = 22; // how far glyphs get dragged along the motion
-	const GLYPH_DOTS = 4; // one trail glyph cell is this many dither dots wide
+	const GLYPH_COLS = 105; // trail glyph cells across the name block's width: higher is smaller
 	const GLYPHS = ' .:-=+*#%@'; // sparse to dense, picked by the brain's shading
 	const WAKE_DIV = 4; // wake buffer is this many css px per texel
 	const NAME_WAKE = 3; // how far the trail nudges the name, much gentler than the brain
 	const GLIDE_MS = 140; // scroll momentum on the cut: higher glides longer
 	const HASH_DELAY_MS = 400; // wait this long after the view settles before updating the link
-	const BRAIN_DOTS = 330; // dither dots across the name block's width: lower is chunkier, same on every screen and zoom
+	const BRAIN_DOTS = 400; // dither dots across the name block's width: lower is chunkier, same on every screen and zoom
 	const MAX_DPR = 2;
 	const MASK_DIV = 2; // mask is this many times smaller than the brain buffer
 	const NAME_LINES = ['WILLIAM', 'OLMSTEAD'];
@@ -148,6 +148,7 @@
 		let brainH = 1;
 		let dpr = 1;
 		let dot = 2; // css px per dither dot, set on resize from BRAIN_DOTS
+		let cell = 10; // css px per trail glyph, set on resize from GLYPH_COLS
 		let maskW = 1;
 		let maskH = 1;
 		let maskKey = '';
@@ -319,7 +320,7 @@
 
 		// one row of glyph cells at device res, sampled by the wake
 		function drawGlyphs() {
-			const px = Math.max(4, Math.round(GLYPH_DOTS * dot * dpr));
+			const px = Math.round(cell * dpr);
 			glyphCanvas.width = px * GLYPHS.length;
 			glyphCanvas.height = px;
 			const c = glyphCanvas.getContext('2d')!;
@@ -377,7 +378,9 @@
 			canvas.height = Math.max(2, Math.round(r.height * dpr));
 			// whole device pixels per dot keeps every dot the same size
 			const cb = nameBlock(r.width, r.height);
-			dot = Math.max(2, Math.round((cb.w * dpr) / BRAIN_DOTS)) / dpr;
+			// rounded down, so raising BRAIN_DOTS always gets finer
+			dot = Math.max(2, Math.floor((cb.w * dpr) / BRAIN_DOTS)) / dpr;
+			cell = Math.max(4, Math.round((cb.w * dpr) / GLYPH_COLS)) / dpr;
 			brainW = Math.max(2, Math.round(r.width / dot));
 			brainH = Math.max(2, Math.round(r.height / dot));
 			const nb = nameBlock(brainW, brainH);
@@ -447,7 +450,7 @@
 			maskKey = '';
 			brainKey = '';
 			gl!.useProgram(comp.p);
-			gl!.uniform1f(comp.u('uCell'), GLYPH_DOTS * dot);
+			gl!.uniform1f(comp.u('uCell'), cell);
 			drawGlyphs();
 			drawName();
 		}
