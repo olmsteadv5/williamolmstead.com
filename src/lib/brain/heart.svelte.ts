@@ -1,0 +1,23 @@
+// shared pulse state. simulated for now, a live source just sets bpm (or calls beat() per real beat)
+export const heart = $state({
+	on: true,
+	bpm: 64,
+	live: false,
+	lastBeat: -Infinity // performance.now() of the latest beat
+});
+
+const RING_MS = 700;
+let next = 0;
+
+export function beat(now = performance.now()) {
+	heart.lastBeat = now;
+	next = now + 60000 / heart.bpm;
+}
+
+// call every frame; returns ring phase 0..1, or -1 when there's no ring
+export function beatPhase(now: number) {
+	if (!heart.on) return -1;
+	if (!heart.live && now >= next) beat(now);
+	const ph = (now - heart.lastBeat) / RING_MS;
+	return ph >= 0 && ph <= 1 ? ph : -1;
+}
