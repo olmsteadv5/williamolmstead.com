@@ -90,8 +90,9 @@ void main() {
 // the dithered brain into its own low-res target; alpha 0 where there's no tissue
 export const fragment = `#version 300 es
 ${march}
-uniform vec3 uInk, uPaper, uBS;
+uniform vec3 uPulseFrom;
 uniform float uBeat, uDark;
+uniform vec4 uProbe; // xyz: where you clicked, w: ring phase or -1
 out vec4 o;
 
 // 8x8 bayer threshold
@@ -122,10 +123,15 @@ void main() {
     lum = .03 + .97 * smoothstep(.12, .95, S(hp).r);
   }
 
-  // heartbeat ring from the brainstem, fast enough to hit the cortex right on the beat
+  // heartbeat ring from behind the brain, so it washes toward you right on the beat
   if (uBeat >= 0.) {
-    float rr = length(hp - uBS);
-    lum += .32 * (1. - uBeat) * exp(-pow((rr - uBeat * 1.6) / .08, 2.));
+    float rr = length(hp - uPulseFrom);
+    lum += .32 * (1. - uBeat) * exp(-pow((rr - uBeat * 2.2) / .08, 2.));
+  }
+  // a ring from wherever you clicked
+  if (uProbe.w >= 0.) {
+    float rr = length(hp - uProbe.xyz);
+    lum += .4 * (1. - uProbe.w) * exp(-pow((rr - uProbe.w * 1.4) / .07, 2.));
   }
 
   float dens = uDark > .5 ? .06 + .88 * lum : 1. - .86 * lum;

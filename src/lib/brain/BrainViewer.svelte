@@ -14,7 +14,11 @@
 		clamp,
 		cutPlane,
 		loadVolume,
-		mmToBox,
+		pick,
+		rotate,
+		tissuePoints,
+		keptFraction,
+		type Vec3,
 		modes,
 		readout,
 		type Mode,
@@ -50,6 +54,15 @@
 	const NAME_LINE_GAP = 0.02; // fraction of the block's height between the two words
 	const NAME_ASPECT = 1.2; // the name block is always this wide per unit of height
 	const BRAIN_FILL = 0.78; // brain's side-on width as a fraction of the block's width
+	// interaction tunables
+	const LENS_MIN_MASS = 0.2; // lens strength left when almost all the brain is cut away
+	const FOLLOW_YAW = 22; // degrees the brain turns toward the cursor, edge to edge
+	const FOLLOW_PITCH = 12;
+	const FOLLOW_MS = 400; // how lazily it follows
+	const TILT_PER_PX = 0.25; // degrees of plane tilt per px dragged on the cut face
+	const PROBE_MS = 700; // how long the click ring takes to spread
+	const PULSE_BACK = 0.45; // how far behind the brain's center the heartbeat starts
+
 	const FONT = '"Familjen Grotesk Variable", "Hanken Grotesk Variable", system-ui, sans-serif';
 
 	let stage: HTMLDivElement;
@@ -67,6 +80,15 @@
 	let pitch = 18;
 	let k = 0.3;
 	let dirty = true;
+	// a cut plane you've grabbed and tilted; null means the mode's own plane
+	let tilt: Vec3 | null = null;
+	// once you've turned the brain yourself, it stops drifting and following the cursor
+	let rotated = false;
+	let probe: { p: Vec3; t0: number } | null = null;
+	const cursor = { nx: 0, ny: 0, inside: false };
+	// set up in onMount once the volume is in: what's under a screen point, and the current plane
+	let pickAt: ((cx: number, cy: number) => ReturnType<typeof pick>) | null = null;
+	let planeNow: (() => ReturnType<typeof cutPlane>) | null = null;
 
 	function setCut(next: number) {
 		next = clamp(next, 0, 1);
@@ -81,6 +103,7 @@
 
 	function setMode(m: Mode) {
 		mode = m;
+		tilt = null;
 		touched = true;
 		dirty = true;
 	}
@@ -134,6 +157,7 @@
 		let wakeH = 1;
 		let lastFrame = 0;
 		let brainKey = '';
+		let tissue = new Float32Array(0);
 
 		const hex = (s: string) => {
 			let h = s.trim().replace('#', '');
@@ -227,7 +251,6 @@
 				gl!.uniform3fv(pr.u('uDims'), vol.dims);
 			}
 			gl!.useProgram(main.p);
-			gl!.uniform3fv(main.u('uBS'), mmToBox(vol, [0, -28, -36]));
 			gl!.useProgram(comp.p);
 			gl!.uniform1i(comp.u('uField'), 1);
 			gl!.uniform1i(comp.u('uName'), 2);
@@ -337,6 +360,9 @@
 			gl!.bindFramebuffer(gl!.FRAMEBUFFER, null);
 		}
 
+		// size the brain to the name block, so the words always frame it
+		const viewScale = () => brainH / (2 * BRAIN_FILL * nameBlock(brainW, brainH).w);
+
 		// warp distances are tuned for a ~700px stage, shrink them on phones
 		const lensScale = () => clamp((nameBlock(brainW, brainH).h * DOT) / 600, 0.45, 1.3);
 
@@ -428,8 +454,7 @@
 			gl!.uniform3fv(pr.u('uU'), cam.u);
 			gl!.uniform3fv(pr.u('uF'), cam.f);
 			gl!.uniform2f(pr.u('uRes'), w, h);
-			// size the brain to the name block, so the words always frame it
-			gl!.uniform1f(pr.u('uScale'), brainH / (2 * BRAIN_FILL * nameBlock(brainW, brainH).w));
+			gl!.uniform1f(pr.u('uScale'), viewScale());
 			gl!.uniform4f(pr.u('uPl'), pl.n[0], pl.n[1], pl.n[2], pl.d);
 		}
 
@@ -462,7 +487,7 @@
 
 		// lens field and gap outline, only when the silhouette can have changed
 		function updateField(cam: ReturnType<typeof camera>, pl: ReturnType<typeof cutPlane>) {
-			const key = [yaw, pitch, k, mode, brainW, brainH].join();
+			const key = [yaw, pitch, k, mode, tilt, brainW, brainH].join();
 			if (key === maskKey) return;
 			maskKey = key;
 			// nothing below may sample a texture it's also drawing into
@@ -494,13 +519,15 @@
 
 		function draw(beat: number, now: number) {
 			const cam = camera(yaw, pitch);
-			const pl = cutPlane(mode, cam, vol.half, k);
+			const pl = cutPlane(mode, cam, vol.half, k, tilt);
+			const probePh = probe ? (now - probe.t0) / PROBE_MS : -1;
+			if (probePh > 1) probe = null;
 			const ink = hex(cssVar('--ink'));
 			const paper = hex(cssVar('--paper'));
 
 			// brain, dithered, into its low-res target. skipped when only the wake moved
 			const dark = theme.current === 'dark' ? 1 : 0;
-			const bk = [yaw, pitch, k, mode, brainW, brainH, beat, dark].join();
+			const bk = [yaw, pitch, k, mode, tilt, brainW, brainH, beat, dark, probePh].join();
 			if (bk !== brainKey) {
 				brainKey = bk;
 				gl!.activeTexture(gl!.TEXTURE4);
@@ -510,6 +537,10 @@
 				setView(main, cam, pl, brainW, brainH);
 				gl!.uniform1f(main.u('uBeat'), beat);
 				gl!.uniform1f(main.u('uDark'), dark);
+				const back = cam.f.map((x) => x * PULSE_BACK);
+				gl!.uniform3fv(main.u('uPulseFrom'), back);
+				if (probe && probePh <= 1) gl!.uniform4f(main.u('uProbe'), ...probe.p, probePh);
+				else gl!.uniform4f(main.u('uProbe'), 0, 0, 0, -1);
 				gl!.drawArrays(gl!.TRIANGLES, 0, 3);
 				updateField(cam, pl);
 			}
@@ -534,24 +565,40 @@
 			gl!.useProgram(comp.p);
 			gl!.uniform1f(comp.u('uDpr'), dpr);
 			const kick = reduced ? 0 : BEAT_KICK * beatEnvelope(now);
-			gl!.uniform1f(comp.u('uLens'), (LENS_STRENGTH + kick) * lensScale() * dpr);
+			// less brain left, less bend
+			const mass = LENS_MIN_MASS + (1 - LENS_MIN_MASS) * keptFraction(tissue, pl);
+			gl!.uniform1f(comp.u('uLens'), (LENS_STRENGTH + kick) * mass * lensScale() * dpr);
 			gl!.uniform2f(comp.u('uRes'), canvas.width, canvas.height);
 			gl!.uniform3fv(comp.u('uInk'), ink);
 			gl!.uniform3fv(comp.u('uPaper'), paper);
 			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
 
-			const r = readout(mode, vol, pl, k);
+			const r = readout(mode, vol, pl, k, !!tilt);
 			readName = r.name;
 			readDetail = r.detail;
 		}
 
 		const t0 = performance.now();
 		let lastBeat = -1;
+		let lastLoop = t0;
 		function loop(now: number) {
-			if (!touched && !reduced) {
-				yaw = 155 + Math.sin((now - t0) / 4000) * 12;
-				dirty = true;
+			const dt = Math.min(64, now - lastLoop);
+			lastLoop = now;
+			// idle: lean toward the cursor, or sway gently when there isn't one
+			if (!rotated && !reduced) {
+				const ty =
+					155 + (cursor.inside ? cursor.nx * FOLLOW_YAW : Math.sin((now - t0) / 4000) * 12);
+				const tp = 18 + (cursor.inside ? cursor.ny * FOLLOW_PITCH : 0);
+				const a = 1 - Math.exp(-dt / FOLLOW_MS);
+				const dy = (ty - yaw) * a;
+				const dp = (tp - pitch) * a;
+				if (Math.abs(dy) + Math.abs(dp) > 1e-3) {
+					yaw += dy;
+					pitch += dp;
+					dirty = true;
+				}
 			}
+			if (probe) dirty = true;
 			const beat = beatPhase(now);
 			if (beat >= 0 || lastBeat >= 0 || now < hover.until) dirty = true;
 			lastBeat = beat;
@@ -577,6 +624,16 @@
 					.then(() => {
 						if (!gone) drawName();
 					});
+				tissue = tissuePoints(vol);
+				pickAt = (cx, cy) => {
+					const r = canvas.getBoundingClientRect();
+					const fx = (cx - r.left) / r.width;
+					const fy = 1 - (cy - r.top) / r.height;
+					const cam = camera(yaw, pitch);
+					const pl = cutPlane(mode, cam, vol.half, k, tilt);
+					return pick(vol, cam, pl, viewScale(), (fx * 2 - 1) * (r.width / r.height), fy * 2 - 1);
+				};
+				planeNow = () => cutPlane(mode, camera(yaw, pitch), vol.half, k, tilt);
 				status = '';
 				raf = requestAnimationFrame(loop);
 			})
@@ -587,6 +644,8 @@
 
 		return () => {
 			gone = true;
+			pickAt = null;
+			planeNow = null;
 			cancelAnimationFrame(raf);
 			ro?.disconnect();
 			for (const f of field) {
@@ -613,6 +672,8 @@
 	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- plain lookup, nothing renders from it
 	const pointers = new Map<number, { x: number; y: number }>();
 	let drag: { x: number; y: number; yaw: number; pitch: number; moved: boolean } | null = null;
+	// dragging on the cut face tilts the plane instead of turning the brain
+	let faceDrag: { x: number; y: number; n: Vec3; p: Vec3; moved: boolean } | null = null;
 	let pinch: { y: number; k: number } | null = null;
 	let dragging = $state(false);
 
@@ -628,8 +689,12 @@
 	};
 
 	function onHover(e: PointerEvent) {
-		if (e.pointerType === 'touch' || drag || pinch) return;
+		if (e.pointerType === 'touch' || drag || pinch || faceDrag) return;
 		const r = canvas.getBoundingClientRect();
+		cursor.nx = ((e.clientX - r.left) / r.width) * 2 - 1;
+		cursor.ny = 1 - ((e.clientY - r.top) / r.height) * 2;
+		cursor.inside = true;
+		canvas.style.cursor = pickAt?.(e.clientX, e.clientY)?.kind === 2 ? 'move' : '';
 		const p: P2 = [e.clientX - r.left, r.height - (e.clientY - r.top)];
 		const now = performance.now();
 		if (hover.b) {
@@ -651,6 +716,7 @@
 	}
 
 	function onLeave() {
+		cursor.inside = false;
 		hover.a = null;
 		hover.b = null;
 		hover.fresh = false;
@@ -666,10 +732,14 @@
 		canvas.setPointerCapture(e.pointerId);
 		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 		if (pointers.size === 1) {
-			startDrag(e.clientX, e.clientY);
+			const hit = pickAt?.(e.clientX, e.clientY);
+			if (hit?.kind === 2 && planeNow) {
+				faceDrag = { x: e.clientX, y: e.clientY, n: planeNow().n, p: hit.p, moved: false };
+			} else startDrag(e.clientX, e.clientY);
 			dragging = true;
 		} else {
 			drag = null;
+			faceDrag = null;
 			pinch = { y: avgY(), k };
 		}
 	}
@@ -684,12 +754,36 @@
 			dirty = true;
 			return;
 		}
+		if (faceDrag) {
+			const fx = e.clientX - faceDrag.x;
+			const fy = e.clientY - faceDrag.y;
+			if (Math.abs(fx) + Math.abs(fy) > 4) faceDrag.moved = true;
+			if (faceDrag.moved) {
+				// turn the plane's normal the way you drag, around the screen's axes
+				const cam = camera(yaw, pitch);
+				const deg = Math.PI / 180;
+				tilt = rotate(
+					rotate(faceDrag.n, cam.u, fx * TILT_PER_PX * deg),
+					cam.r,
+					fy * TILT_PER_PX * deg
+				);
+				// pivot around the grabbed point, so the face stays under your hand
+				const pl = planeNow!();
+				const p = faceDrag.p;
+				const d = pl.n[0] * p[0] + pl.n[1] * p[1] + pl.n[2] * p[2];
+				k = clamp((1 - d / pl.ext) / 2, 0, 1);
+				touched = true;
+				dirty = true;
+			}
+			return;
+		}
 		if (!drag) return;
 		const dx = e.clientX - drag.x;
 		const dy = e.clientY - drag.y;
 		if (Math.abs(dx) + Math.abs(dy) > 4) {
 			drag.moved = true;
 			touched = true;
+			rotated = true;
 		}
 		if (drag.moved) {
 			yaw = drag.yaw - dx * 0.4;
@@ -699,6 +793,16 @@
 	}
 
 	function onUp(e: PointerEvent) {
+		// a click without a drag sends a ring out from that spot
+		const still = (drag && !drag.moved) || (faceDrag && !faceDrag.moved);
+		if (still && pointers.size === 1 && e.type === 'pointerup') {
+			const hit = pickAt?.(e.clientX, e.clientY);
+			if (hit) {
+				probe = { p: hit.p, t0: performance.now() };
+				dirty = true;
+			}
+		}
+		faceDrag = null;
 		pointers.delete(e.pointerId);
 		if (pointers.size === 1) {
 			// back to one finger: keep rotating from where it is
@@ -730,6 +834,7 @@
 		const s = step[e.key];
 		if (!s) return;
 		e.preventDefault();
+		if (s[0]) rotated = true;
 		yaw += s[0];
 		setCut(k + s[1]);
 		touched = true;
