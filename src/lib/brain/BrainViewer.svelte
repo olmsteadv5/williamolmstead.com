@@ -65,7 +65,9 @@
 	const MORPH_MS = 480; // switching planes rotates the cut over instead of jumping
 	const FLIP_MS = 340; // turning the brain past side-on swings the cut around to the other side
 	const SCATTER_SPEED = 0.0012; // cut speed (k per ms) where the cut face's dots are fully scattered
-	const SETTLE_RELEASE = 0.18; // how fast the scatter fades once slicing slows (lower = lingers longer)
+	const SETTLE_RELEASE = 0.18; // how fast the cut's measured speed lets go (drives the flinch)
+	const SCATTER_HOLD_MS = 220; // the cut face stays scattered this long after the cut slows...
+	const SCATTER_FADE_MS = 700; // ...then falls back into the pattern over this long
 	const FLINCH_MS = 420; // ...and the gap around the brain briefly opens and closes
 	const FLINCH = 0.45; // how much the gap opens
 	const LEAN_EASE_MS = 200; // letters swelling toward the cursor
@@ -317,6 +319,8 @@
 		let lastK = -1;
 		let lastKAt = 0;
 		let cutSpeed = 0; // k per ms, smoothed
+		let scatter = 0; // how scattered the cut face is, 0..1, held and faded on its own clock
+		let scatterAt = 0;
 		let cutMoving = false;
 		let flinchAt = -1e9;
 		// letters leaning toward the cursor
@@ -861,6 +865,7 @@
 			}
 			drawnN = [pl.n[0], pl.n[1], pl.n[2]];
 			// slicing: remember when k last moved
+			const frameMs = Math.min(100, Math.max(1, now - lastKAt));
 			let inst = lastK < 0 ? 0 : Math.abs(k - lastK) / Math.max(1, now - lastKAt);
 			// a plane morph counts as the cut moving too, strongest mid-turn, so the face scatters as it rotates
 			if (morph) inst = Math.max(inst, SCATTER_SPEED * Math.sin(Math.PI * morphT));
@@ -874,8 +879,16 @@
 				cutMoving = false;
 				if (!reduced) flinchAt = now;
 			}
-			// the dots scatter with the cut's speed and fall into place as it slows
-			const settle = reduced ? 1 : 1 - clamp(cutSpeed / SCATTER_SPEED, 0, 1);
+			// the dots scatter with the cut's speed, hang on a moment once it slows, then fall into place
+			const want = clamp(cutSpeed / SCATTER_SPEED, 0, 1);
+			if (want >= scatter) {
+				scatter = want;
+				scatterAt = now;
+			} else if (now - scatterAt > SCATTER_HOLD_MS)
+				scatter = Math.max(want, scatter - frameMs / SCATTER_FADE_MS);
+			if (scatter < 1e-3) scatter = 0;
+			const settle = reduced ? 1 : 1 - scatter;
+			const seed = Math.floor((k + morphT) * 900) % 97;
 			const ft = (now - flinchAt) / FLINCH_MS;
 			const flinch = ft >= 0 && ft < 1 ? Math.sin(Math.PI * Math.min(1, ft * 2.2)) * (1 - ft) : 0;
 			const probePh = probe ? (now - probe.t0) / PROBE_MS : -1;
@@ -897,6 +910,7 @@
 				beat,
 				dark,
 				probePh,
+				seed,
 				fieldKey,
 				settle
 			].join();
@@ -911,7 +925,7 @@
 				gl!.uniform1f(main.u('uDark'), dark);
 				gl!.uniform1f(main.u('uSettle'), settle);
 				// the scatter only reshuffles as the cut moves, so a slowing cut calms instead of flickering
-				gl!.uniform1f(main.u('uSeed'), Math.floor((k + morphT) * 900) % 97);
+				gl!.uniform1f(main.u('uSeed'), seed);
 				bufDark = dark;
 				if (hover.b && force > 0.001)
 					gl!.uniform4f(
@@ -1113,7 +1127,7 @@
 			if (probe || booting) dirty = true;
 			// cursor resting on the shell raises the field; any movement or leaving drops it
 			// keep drawing while a plane morph, cut settle or gap flinch is playing
-			if (morph || cutSpeed > 0 || now - flinchAt < FLINCH_MS + 20) dirty = true;
+			if (morph || cutSpeed > 0 || scatter > 0 || now - flinchAt < FLINCH_MS + 20) dirty = true;
 			// letters lean toward a cursor that's over the name rather than the brain
 			const wantLean = !reduced && !!hover.b && !hover.brain && !drag ? 1 : 0;
 			if (Math.abs(wantLean - lean) > 0.001) {
