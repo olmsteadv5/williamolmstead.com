@@ -44,6 +44,10 @@
 	const GLYPH_COLS = 105; // trail glyph cells across the name block's width: higher is smaller
 	const GLYPHS = ' .:-=+*#%@'; // sparse to dense, picked by the brain's shading
 	const WAKE_DIV = 4; // wake buffer is this many css px per texel
+	// the trail is drawn by a brush on a spring behind the cursor, so it has weight: it swings wide on turns and overshoots a bit
+	const BRUSH_HZ = 3.5; // spring frequency, lower feels heavier
+	const BRUSH_DAMP = 0.55; // 1 = no overshoot, lower = bouncier
+	const IMPACT_MS = 700; // the dent when the cursor lands on the brain
 	const NAME_WAKE = 3; // how far the trail nudges the name, much gentler than the brain
 	const GLIDE_MS = 140; // scroll momentum on the cut: higher glides longer
 	const HASH_DELAY_MS = 400; // wait this long after the view settles before updating the link
@@ -55,7 +59,8 @@
 	const NAME_TRACKING = -0.03; // em, tighter than the font's default
 	const NAME_MARGIN = 0.06; // clear border around the name, as a fraction of the stage's short side
 	const NAME_LINE_GAP = 0.02; // fraction of the block's height between the two words
-	const NAME_ASPECT = 1.2; // the name block is always this wide per unit of height
+	const NAME_ASPECT = 1.2; // the name block's width per unit of height on wide screens
+	const NAME_ASPECT_TALL = 0.7; // ...and on tall phone screens, so the letters stretch up instead of looking squat
 	const BRAIN_FILL = 0.78; // brain's side-on width as a fraction of the block's width
 	// the info line under the name
 	const SCAN_LABEL = 'My 2019 MRI brain scan';
@@ -312,8 +317,10 @@
 		// the name block: fixed aspect, as big as fits inside the border, centered
 		function nameBlock(w: number, h: number) {
 			const m = Math.min(w, h) * NAME_MARGIN;
-			const bw = Math.min(w - 2 * m, (h - 2 * m) * NAME_ASPECT);
-			const bh = bw / NAME_ASPECT;
+			// follows the screen's shape between the two limits
+			const aspect = clamp((w / h) * 1.1, NAME_ASPECT_TALL, NAME_ASPECT);
+			const bw = Math.min(w - 2 * m, (h - 2 * m) * aspect);
+			const bh = bw / aspect;
 			return { x: (w - bw) / 2, y: (h - bh) / 2, w: bw, h: bh };
 		}
 
@@ -387,8 +394,46 @@
 		}
 
 		// fade the wake and stamp the cursor's path since last frame
+		// the brush chasing the cursor on a spring, and the dent it makes landing on the brain
+		const brush = {
+			p: null as P2 | null,
+			v: [0, 0] as P2,
+			last: [0, 0] as P2,
+			inside: false
+		};
+		let impact: { x: number; y: number; t0: number; s: number } | null = null;
+
+		function stepBrush(dt: number) {
+			const w = 2 * Math.PI * BRUSH_HZ * 0.001; // per ms
+			const K = w * w;
+			const D = 2 * BRUSH_DAMP * w;
+			if (hover.b) {
+				if (!brush.p) {
+					brush.p = [...hover.b];
+					brush.v = [0, 0];
+					brush.last = [...hover.b];
+				}
+				// small steps keep the spring stable on slow frames
+				const n = Math.max(1, Math.ceil(dt / 8));
+				const h = dt / n;
+				for (let i = 0; i < n; i++)
+					for (const j of [0, 1]) {
+						brush.v[j] += (K * (hover.b[j] - brush.p[j]) - D * brush.v[j]) * h;
+						brush.p[j] += brush.v[j] * h;
+					}
+			} else if (brush.p) {
+				// cursor left: coast to a stop
+				const f = Math.exp(-dt / 120);
+				brush.v = [brush.v[0] * f, brush.v[1] * f];
+				brush.p = [brush.p[0] + brush.v[0] * dt, brush.p[1] + brush.v[1] * dt];
+				if (Math.hypot(...brush.v) < 0.005) brush.p = null;
+			}
+		}
+
+		// fade the wake and stamp the brush's path since last frame
 		function updateWake(now: number) {
 			const dt = Math.min(64, now - (lastFrame || now));
+			stepBrush(dt);
 			const prev = wake[wakeCur];
 			wakeCur = 1 - wakeCur;
 			const next = wake[wakeCur];
@@ -400,15 +445,23 @@
 			gl!.viewport(0, 0, wakeW, wakeH);
 			gl!.useProgram(wakeP.p);
 			gl!.uniform1f(wakeP.u('uDecay'), Math.exp(-dt / (WAKE_TRAIL_MS / 3)));
-			const on = hover.b && hover.fresh;
-			gl!.uniform1f(wakeP.u('uOn'), on ? 1 : 0);
-			if (on) {
-				const a = hover.a ?? hover.b!;
-				gl!.uniform2f(wakeP.u('uA'), a[0], a[1]);
-				gl!.uniform2f(wakeP.u('uB'), hover.b![0], hover.b![1]);
-				gl!.uniform2f(wakeP.u('uVel'), hover.vel[0], hover.vel[1]);
-				hover.a = hover.b;
-				hover.fresh = false;
+			const p = brush.p;
+			const moved = p && Math.hypot(p[0] - brush.last[0], p[1] - brush.last[1]) > 0.3;
+			gl!.uniform1f(wakeP.u('uOn'), moved ? 1 : 0);
+			if (p && moved) {
+				const sp = Math.hypot(...brush.v);
+				const dir = Math.min(1, sp / 0.8) / (sp || 1);
+				gl!.uniform2f(wakeP.u('uA'), brush.last[0], brush.last[1]);
+				gl!.uniform2f(wakeP.u('uB'), p[0], p[1]);
+				gl!.uniform2f(wakeP.u('uVel'), brush.v[0] * dir, brush.v[1] * dir);
+				brush.last = [p[0], p[1]];
+				hover.until = now + WAKE_TRAIL_MS * 1.3;
+				// landing on the brain from outside leaves a dent, harder the faster you come in
+				const r = canvas.getBoundingClientRect();
+				const on = !!pickAt?.(r.left + p[0], r.top + r.height - p[1]);
+				if (on && !brush.inside && !reduced)
+					impact = { x: p[0], y: p[1], t0: now, s: clamp(0.35 + sp * 0.9, 0.35, 1.3) };
+				brush.inside = on;
 			}
 			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
 			gl!.bindTexture(gl!.TEXTURE_2D, null);
@@ -609,7 +662,7 @@
 				updateField(cam, pl);
 			}
 
-			const wakeLive = now < hover.until;
+			const wakeLive = now < hover.until || !!brush.p;
 			if (wakeLive) updateWake(now);
 			lastFrame = now;
 
@@ -630,6 +683,12 @@
 			gl!.uniform1f(comp.u('uDpr'), dpr);
 			gl!.uniform2f(comp.u('uBoot'), ...bootNow(now));
 			gl!.uniform1f(comp.u('uNameIn'), booting ? nameIn(now) : 1);
+			const iph = impact ? (now - impact.t0) / IMPACT_MS : -1;
+			if (impact && iph <= 1) gl!.uniform4f(comp.u('uImpact'), impact.x, impact.y, iph, impact.s);
+			else {
+				impact = null;
+				gl!.uniform4f(comp.u('uImpact'), 0, 0, -1, 0);
+			}
 			gl!.uniform1f(comp.u('uNameWake'), NAME_WAKE * dpr);
 			const kick = reduced ? 0 : BEAT_KICK * beatEnvelope(now);
 			// less brain left, less bend
@@ -732,7 +791,7 @@
 				}
 			}
 			const beat = beatPhase(now);
-			if (beat >= 0 || lastBeat >= 0 || now < hover.until) dirty = true;
+			if (beat >= 0 || lastBeat >= 0 || now < hover.until || impact || brush.p) dirty = true;
 			lastBeat = beat;
 			if (dirty) {
 				draw(beat, now);

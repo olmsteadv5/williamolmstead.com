@@ -129,8 +129,8 @@ void main() {
     float rr = length(hp - uPulseFrom);
     lum += .32 * (1. - uBeat) * exp(-pow((rr - uBeat * 2.2) / .08, 2.));
   }
-  // a ring from wherever you clicked
-  if (uProbe.w >= 0.) {
+  // a ring from wherever you clicked, outer surface only like the heartbeat
+  if (uProbe.w >= 0. && kind == 1) {
     float rr = length(hp - uProbe.xyz);
     lum += .4 * (1. - uProbe.w) * exp(-pow((rr - uProbe.w * 1.4) / .07, 2.));
   }
@@ -149,6 +149,7 @@ uniform vec2 uRes;
 uniform float uLens, uGapLevel, uNameOpacity, uFringe, uDpr, uCell, uPull, uGlyphN, uNameWake;
 uniform vec2 uBoot; // x: how far the ascii brain has typed in, y: how much of it is still ascii
 uniform float uNameIn; // 0..1, the name bleeding in on first load
+uniform vec4 uImpact; // where the cursor hit the brain (css px), ring phase 0..1 or -1, strength
 out vec4 o;
 
 float hash(vec2 c) { return fract(sin(dot(c, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -175,6 +176,18 @@ void main() {
   vec2 css = gl_FragCoord.xy / uDpr;
   bool hide = false;
 
+  // the cursor landing on the brain dents it: dots pulled in toward the spot, a ripple running out
+  vec2 dent = vec2(0.);
+  if (uImpact.z >= 0.) {
+    vec2 dv = css - uImpact.xy;
+    float d = length(dv);
+    float ph = uImpact.z;
+    float R = 26. + ph * 70.;
+    float amp = uImpact.w * (1. - ph) * (1. - ph) *
+      (7. * exp(-d * d / (R * R)) + 4. * exp(-pow((d - ph * 130.) / 14., 2.)));
+    if (d > .01) dent = dv / d * amp;
+  }
+
   // boot: the brain types in as ascii from the center out, then each cell resolves into dither
   if (uBoot.y > 0.) {
     vec2 cell = floor(css / uCell);
@@ -198,7 +211,21 @@ void main() {
   float w = wk.r;
   if (w > .02 && !hide) {
     vec2 vel = wk.gb * 2. - 1.;
-    vec2 pc = css - vel * uPull * w;
+    // near the outline the trail slides along the edge and gets pressed in a little, instead of cutting across
+    float Mf = texture(uField, uv).r;
+    vec2 fe = 1.5 / vec2(textureSize(uField, 0));
+    vec2 fg = vec2(
+      texture(uField, uv + vec2(fe.x, 0)).r - texture(uField, uv - vec2(fe.x, 0)).r,
+      texture(uField, uv + vec2(0, fe.y)).r - texture(uField, uv - vec2(0, fe.y)).r);
+    if (length(fg) > 1e-5) {
+      vec2 n = normalize(fg);
+      float edge = smoothstep(.12, .5, Mf) * (1. - smoothstep(.5, .9, Mf));
+      vel -= n * dot(vel, n) * edge * .85;
+      vel += n * edge * length(vel) * .35;
+    }
+    // springy: as the trail fades the glyphs swing back past rest before settling
+    float sw = w * (1. - 2.2 * (1. - w));
+    vec2 pc = css + dent - vel * uPull * sw;
     vec2 cell = floor(pc / uCell);
     // each cell flips at its own level, so the trail dissolves unevenly
     if (w > .12 + .55 * hash(cell)) {
@@ -210,7 +237,7 @@ void main() {
     }
   }
 
-  vec4 b = texture(uBrain, uv);
+  vec4 b = texture(uBrain, (gl_FragCoord.xy + dent * uDpr) / uRes);
   if (b.a > .5 && !hide) { o = vec4(mix(uPaper, uInk, b.r), 1.); return; }
 
   float M = texture(uField, uv).r;
@@ -221,8 +248,9 @@ void main() {
   vec2 dir = length(g) > 1e-6 ? normalize(g) : vec2(0);
   // pull samples from toward the brain, so letters bulge outward near the edge
   vec2 off = uLens * dir * smoothstep(0., .5, M) * (1. - M);
-  // the hover trail drags the letters a little too
+  // the hover trail drags the letters a little too, and a dent shoves them back
   off -= (wk.gb * 2. - 1.) * wk.r * uNameWake;
+  off -= dent * uDpr * 1.4;
   // lens-like color split along bent edges: many taps spread from red (pushed further)
   // to blue (pushed less), each weighted by a broad smooth hue so the bands blend into one gradient
   vec3 a;
