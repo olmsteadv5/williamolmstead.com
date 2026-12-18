@@ -45,7 +45,7 @@
 	const GLYPH_CELL = 9; // size of one glyph cell
 	const GLYPHS = ' .:-=+*#%@'; // sparse to dense, picked by the brain's shading
 	const WAKE_DIV = 4; // wake buffer is this many css px per texel
-	const NAME_WAKE = 8; // how far the trail nudges the name, much gentler than the brain
+	const NAME_WAKE = 3; // how far the trail nudges the name, much gentler than the brain
 	const GLIDE_MS = 140; // scroll momentum on the cut: higher glides longer
 	const HASH_DELAY_MS = 400; // wait this long after the view settles before updating the link
 	const DOT = 2; // css px per brain dither dot
