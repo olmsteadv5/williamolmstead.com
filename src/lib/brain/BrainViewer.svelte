@@ -18,14 +18,17 @@
 	import { theme, toggleTheme } from '../theme.svelte';
 
 	// lensed name tunables (css px unless noted)
-	const LENS_STRENGTH = 36; // max push of the letters near the outline
-	const LENS_RADIUS = 20; // blur sigma of the brain mask, sets how far the bend reaches
+	const LENS_STRENGTH = 110; // max push of the letters near the outline
+	const LENS_RADIUS = 48; // blur sigma of the brain mask, sets how far the bend reaches
 	const GAP = 0.4; // mask level where letters stop; the outline itself sits at 0.5
-	const NAME_DENSITY = 0.25; // ink coverage of the letters, 0..1
-	const BEAT_KICK = 14; // extra push on each heartbeat
+	const NAME_DENSITY = 0.28; // ink coverage of the letters, 0..1
+	const BEAT_KICK = 30; // extra push on each heartbeat
 	const BEAT_KICK_MS = 300;
 	const MASK_DIV = 4; // mask is this many times smaller than the canvas
-	const NAME = 'WILLIAM OLMSTEAD';
+	const NAME_LINES = ['WILLIAM', 'OLMSTEAD'];
+	const NAME_WEIGHT = 800;
+	const NAME_MARGIN = 0.015; // fraction of the stage kept clear at the edges
+	const NAME_LINE_GAP = 0.02; // fraction of the height between the two words
 	const FONT = '"Hanken Grotesk Variable", "Hanken Grotesk", system-ui, sans-serif';
 
 	let stage: HTMLDivElement;
@@ -195,9 +198,8 @@
 			gl!.uniform1i(blur.u('uSrc'), 3);
 		}
 
-		const scaleFor = (w: number, h: number) => (w / h < 1 ? 0.6 / (w / h) : 0.6);
-
-		// the name, drawn once per size into a 2d canvas and uploaded as a texture
+		// the name, drawn once per size into a 2d canvas and uploaded as a texture.
+		// each word is stretched to fill its half of the stage edge to edge
 		function drawName() {
 			const w = canvas.width;
 			const h = canvas.height;
@@ -206,34 +208,33 @@
 			const c = nameCanvas.getContext('2d')!;
 			c.clearRect(0, 0, w, h);
 			c.fillStyle = '#fff';
-			c.textAlign = 'center';
-			c.textBaseline = 'middle';
-			const twoLines = w * 2 < 700;
-			const lines = twoLines ? ['WILLIAM', 'OLMSTEAD'] : [NAME];
-			const font = (px: number) => {
-				c.font = `300 ${px}px ${FONT}`;
-				c.letterSpacing = `${-0.03 * px}px`;
-			};
-			// size so the widest line spans ~90% of the width
-			font(100);
-			const widest = Math.max(...lines.map((l) => c.measureText(l).width));
-			let px = (100 * 0.9 * w) / widest;
-			if (!twoLines) px = Math.min(px, h * 0.32);
-			font(px);
-			if (!twoLines) {
-				c.fillText(NAME, w / 2, h / 2);
-			} else {
-				// roughly how tall the brain is on screen, lines sit just outside it
-				const brainHalf = (0.46 / scaleFor(w, h)) * (h / 2);
-				const off = Math.min(brainHalf * 0.88 + px * 0.35, h / 2 - px * 0.55);
-				c.fillText(lines[0], w / 2, h / 2 - off);
-				c.fillText(lines[1], w / 2, h / 2 + off);
-			}
+			c.textAlign = 'left';
+			c.textBaseline = 'alphabetic';
+			c.font = `${NAME_WEIGHT} 200px ${FONT}`;
+			c.letterSpacing = '0px';
+			const mx = w * NAME_MARGIN;
+			const my = h * NAME_MARGIN;
+			const gap = h * NAME_LINE_GAP;
+			const rowH = (h - 2 * my - gap) / 2;
+			NAME_LINES.forEach((word, i) => {
+				const m = c.measureText(word);
+				const L = m.actualBoundingBoxLeft;
+				const A = m.actualBoundingBoxAscent;
+				const sx = (w - 2 * mx) / (L + m.actualBoundingBoxRight);
+				const sy = rowH / (A + m.actualBoundingBoxDescent);
+				const top = my + i * (rowH + gap);
+				c.setTransform(sx, 0, 0, sy, mx + L * sx, top + A * sy);
+				c.fillText(word, 0, 0);
+			});
+			c.setTransform(1, 0, 0, 1, 0, 0);
 			gl!.activeTexture(gl!.TEXTURE2);
 			gl!.bindTexture(gl!.TEXTURE_2D, nameTex);
 			gl!.texImage2D(gl!.TEXTURE_2D, 0, gl!.RGBA, gl!.RGBA, gl!.UNSIGNED_BYTE, nameCanvas);
 			dirty = true;
 		}
+
+		// warp distances are tuned for a ~700px stage, shrink them on phones
+		const lensScale = () => clamp((Math.min(canvas.width, canvas.height) * 2) / 700, 0.45, 1.3);
 
 		// half css resolution, so each dither dot is 2px
 		function resize() {
@@ -276,7 +277,10 @@
 			gl!.uniform3fv(pr.u('uU'), cam.u);
 			gl!.uniform3fv(pr.u('uF'), cam.f);
 			gl!.uniform2f(pr.u('uRes'), w, h);
-			gl!.uniform1f(pr.u('uScale'), scaleFor(canvas.width, canvas.height));
+			gl!.uniform1f(
+				pr.u('uScale'),
+				canvas.width / canvas.height < 1 ? 0.6 / (canvas.width / canvas.height) : 0.6
+			);
 			gl!.uniform4f(pr.u('uPl'), pl.n[0], pl.n[1], pl.n[2], pl.d);
 		}
 
@@ -291,7 +295,7 @@
 			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
 
 			// sigma in mask pixels: css -> canvas (/2) -> mask (/MASK_DIV)
-			const sigma = Math.max(0.5, LENS_RADIUS / 2 / MASK_DIV);
+			const sigma = Math.max(0.5, (LENS_RADIUS * lensScale()) / 2 / MASK_DIV);
 			gl!.useProgram(blur.p);
 			gl!.uniform1f(blur.u('uSigma'), sigma);
 			gl!.activeTexture(gl!.TEXTURE3);
@@ -325,7 +329,7 @@
 				heart.on && !reduced && since >= 0 && since < BEAT_KICK_MS
 					? BEAT_KICK * (1 - since / BEAT_KICK_MS) ** 2
 					: 0;
-			gl!.uniform1f(main.u('uLens'), (LENS_STRENGTH + kick) / 2);
+			gl!.uniform1f(main.u('uLens'), ((LENS_STRENGTH + kick) * lensScale()) / 2);
 			gl!.uniform1f(main.u('uBeat'), beat);
 			gl!.uniform1f(main.u('uDark'), theme.current === 'dark' ? 1 : 0);
 			gl!.uniform3fv(main.u('uInk'), hex(cssVar('--ink')));
@@ -365,7 +369,7 @@
 				lockSide();
 				// redraw the name once the real font is in
 				document.fonts
-					.load(`300 100px ${FONT}`)
+					.load(`${NAME_WEIGHT} 100px ${FONT}`)
 					.then(() => document.fonts.ready)
 					.then(() => {
 						if (!gone) drawName();
