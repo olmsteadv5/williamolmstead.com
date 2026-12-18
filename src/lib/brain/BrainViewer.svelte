@@ -47,7 +47,7 @@
 	const NAME_WAKE = 3; // how far the trail nudges the name, much gentler than the brain
 	const GLIDE_MS = 140; // scroll momentum on the cut: higher glides longer
 	const HASH_DELAY_MS = 400; // wait this long after the view settles before updating the link
-	const BRAIN_DOTS = 400; // dither dots across the name block's width: lower is chunkier, same on every screen and zoom
+	const BRAIN_DOTS = 450; // dither dots across the name block's width: lower is chunkier, same on every screen and zoom
 	const MAX_DPR = 2;
 	const MASK_DIV = 2; // mask is this many times smaller than the brain buffer
 	const NAME_LINES = ['WILLIAM', 'OLMSTEAD'];
@@ -62,6 +62,10 @@
 	const SCAN_SHORT = 'My 2019 MRI';
 	const HEART_LABEL = 'Live heart rate from Oura Ring';
 	const HEART_SHORT = 'Live · Oura';
+	// the line's text is this fraction of the name block's width, so it keeps the same proportions at any zoom
+	const INFO_SIZE = 0.0144;
+	const INFO_MIN = 7; // below this the line switches to short labels at INFO_SMALL px
+	const INFO_SMALL = 9.5;
 
 	// interaction tunables
 	const LENS_MIN_MASS = 0.2; // lens strength left when almost all the brain is cut away
@@ -81,6 +85,8 @@
 	let touched = $state(false);
 	// where the name block sits, in css px, so the info line can tuck under it
 	let block = $state({ x: 0, y: 0, w: 0, h: 0 });
+	const infoPx = $derived(block.w * INFO_SIZE);
+	const compact = $derived(infoPx < INFO_MIN);
 
 	// view state the render loop reads directly
 	let yaw = 155;
@@ -917,7 +923,8 @@
 		{#if !status && block.w}
 			<div
 				class="info"
-				class:compact={block.w < 700}
+				class:compact
+				style:font-size="{compact ? INFO_SMALL : infoPx}px"
 				style:left="{block.x}px"
 				style:top="{block.y + block.h}px"
 				style:width="{block.w}px"
@@ -1024,11 +1031,11 @@
 		padding-inline: 1.6%;
 		box-sizing: border-box;
 		font:
-			400 13px / 1.25 'Syne Mono',
+			400 1em / 1.25 'Syne Mono',
 			ui-monospace,
 			monospace;
 		/* syne mono has one weight; a hairline stroke thickens it a touch */
-		-webkit-text-stroke: 0.3px currentColor;
+		-webkit-text-stroke: 0.023em currentColor;
 		text-transform: uppercase;
 		letter-spacing: 0.05em;
 		color: var(--ink);
@@ -1060,7 +1067,7 @@
 		gap: 1.4em;
 	}
 	.planes button {
-		padding-bottom: 2px;
+		padding-bottom: 0.15em;
 		border-bottom: 1px solid transparent;
 		transition:
 			color 0.15s,
@@ -1114,9 +1121,6 @@
 		display: none;
 	}
 	/* narrow name block: smaller text, short labels */
-	.compact {
-		font-size: 11px;
-	}
 	.compact .long {
 		display: none;
 	}
