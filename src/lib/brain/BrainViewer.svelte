@@ -145,29 +145,22 @@
 		dirty = true;
 	}
 
-	// the tab icon flashes blue on each heartbeat. the beat frame is the same icon with its light pixels tinted
+	// the tab icon blinks a small blue dot in its corner on each heartbeat, like the live dot in the bottom row
 	let iconLink: HTMLLinkElement | null = null;
 	let iconBase = '';
 	let iconBeat = '';
 	function buildIcons() {
-		iconLink = document.querySelector('link[rel="icon"]');
+		iconLink = document.querySelector('link[rel="icon"][type="image/svg+xml"]');
 		if (!iconLink) return;
 		// always from the real file; the link's current href may have been swapped by something else
-		iconBase = asset('favicon.png');
-		const img = new Image();
-		img.onload = () => {
-			const c = document.createElement('canvas');
-			c.width = img.width;
-			c.height = img.height;
-			const x = c.getContext('2d')!;
-			x.drawImage(img, 0, 0);
-			const d = x.getImageData(0, 0, c.width, c.height);
-			for (let i = 0; i < d.data.length; i += 4)
-				if (d.data[i] > 128) [d.data[i], d.data[i + 1], d.data[i + 2]] = [64, 84, 255];
-			x.putImageData(d, 0, 0);
-			iconBeat = c.toDataURL('image/png');
-		};
-		img.src = iconBase;
+		iconBase = asset('favicon.svg');
+		fetch(iconBase)
+			.then((r) => r.text())
+			.then((svg) => {
+				const dot = '<circle cx="29" cy="3.5" r="2.5" fill="#3d55ff"/></svg>';
+				iconBeat = 'data:image/svg+xml,' + encodeURIComponent(svg.replace('</svg>', dot));
+			})
+			.catch(() => {});
 	}
 	let iconTimer = 0;
 	$effect(() => {
@@ -176,7 +169,7 @@
 		if (!iconLink || !iconBeat || !heart.on) return;
 		iconLink.href = iconBeat;
 		clearTimeout(iconTimer);
-		iconTimer = window.setTimeout(() => iconLink && (iconLink.href = iconBase), 160);
+		iconTimer = window.setTimeout(() => iconLink && (iconLink.href = iconBase), 220);
 	});
 
 	// redraw when the theme or mode flips
