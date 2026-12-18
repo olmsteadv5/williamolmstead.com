@@ -49,6 +49,9 @@
 	const BRUSH_HZ = 3.5; // spring frequency, lower feels heavier
 	const BRUSH_DAMP = 0.55; // 1 = no overshoot, lower = bouncier
 	const IMPACT_MS = 700; // the dent when the cursor lands on the brain
+	const FIELD_IDLE_MS = 300; // cursor resting this long on the brain's shell raises its force field
+	const FIELD_RADIUS = 46; // css px
+	const FIELD_EASE_MS = 260;
 	const NAME_WAKE = 3; // how far the trail nudges the name, much gentler than the brain
 	const GLIDE_MS = 140; // scroll momentum on the cut: higher glides longer
 	const HASH_DELAY_MS = 400; // wait this long after the view settles before updating the link
@@ -227,6 +230,8 @@
 		let wakeH = 1;
 		let lastFrame = 0;
 		let brainKey = '';
+		// the resting cursor's force field, eased in and out
+		let force = 0;
 		// adaptive quality: watch frame times while animating, step down if the device struggles
 		let quality = 0;
 		let slowFrames = 0;
@@ -735,7 +740,8 @@
 
 			// brain, dithered, into its low-res target. skipped when only the wake moved
 			const dark = theme.current === 'dark' ? 1 : 0;
-			const bk = [yaw, pitch, k, mode, brainW, brainH, beat, dark, probePh].join();
+			const fieldKey = force > 0.001 && hover.b ? [force.toFixed(3), ...hover.b] : 0;
+			const bk = [yaw, pitch, k, mode, brainW, brainH, beat, dark, probePh, fieldKey].join();
 			if (bk !== brainKey) {
 				brainKey = bk;
 				gl!.activeTexture(gl!.TEXTURE4);
@@ -745,6 +751,15 @@
 				setView(main, cam, pl, brainW, brainH);
 				gl!.uniform1f(main.u('uBeat'), beat);
 				gl!.uniform1f(main.u('uDark'), dark);
+				if (hover.b && force > 0.001)
+					gl!.uniform4f(
+						main.u('uCursor'),
+						hover.b[0] / dot,
+						hover.b[1] / dot,
+						force,
+						FIELD_RADIUS / dot
+					);
+				else gl!.uniform4f(main.u('uCursor'), 0, 0, 0, 1);
 				const back = cam.f.map((x) => x * PULSE_BACK);
 				gl!.uniform3fv(main.u('uPulseFrom'), back);
 				if (probe && probePh <= 1) gl!.uniform4f(main.u('uProbe'), ...probe.p, probePh);
@@ -891,6 +906,14 @@
 				dirty = true;
 			}
 			if (probe || booting) dirty = true;
+			// cursor resting on the shell raises the field; any movement or leaving drops it
+			const wantField =
+				!reduced && !!hover.b && hover.shell && !drag && now - hover.t > FIELD_IDLE_MS ? 1 : 0;
+			if (Math.abs(wantField - force) > 0.001) {
+				force += (wantField - force) * (1 - Math.exp(-dt / FIELD_EASE_MS));
+				if (Math.abs(wantField - force) <= 0.001) force = wantField;
+				dirty = true;
+			}
 			// scroll momentum
 			if (kVel !== 0) {
 				const nk = clamp(k + kVel * dt, 0, 1);
@@ -1047,7 +1070,8 @@
 		vel: [0, 0] as P2,
 		t: 0,
 		fresh: false,
-		until: 0
+		until: 0,
+		shell: false // over the brain's outer surface
 	};
 
 	function onHover(e: PointerEvent) {
@@ -1069,6 +1093,7 @@
 		}
 		hover.b = p;
 		hover.t = now;
+		hover.shell = pickAt?.(e.clientX, e.clientY)?.kind === 1;
 		hover.fresh = true;
 		hover.until = now + WAKE_TRAIL_MS * 1.3;
 	}

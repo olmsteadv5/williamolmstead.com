@@ -93,6 +93,7 @@ ${march}
 uniform vec3 uPulseFrom;
 uniform float uBeat, uDark;
 uniform vec4 uProbe; // xyz: where you clicked, w: ring phase or -1
+uniform vec4 uCursor; // xy: resting cursor in this buffer's px, z: field strength 0..1, w: field radius px
 out vec4 o;
 
 // 8x8 bayer threshold
@@ -123,11 +124,23 @@ void main() {
     lum = .03 + .97 * smoothstep(.12, .95, S(hp).r);
   }
 
+  // a resting cursor holds a little force field: the heartbeat slows and bends around it,
+  // the dots under it stay calm, and a faint rim marks its edge
+  float shield = 1.;
+  float bend = 0.;
+  if (uCursor.z > 0. && kind == 1) {
+    float d = length(gl_FragCoord.xy - uCursor.xy);
+    float R = uCursor.w;
+    bend = exp(-d * d / (R * R)) * uCursor.z;
+    shield = 1. - .9 * uCursor.z * exp(-d * d / (R * R * .3));
+    lum += .25 * uCursor.z * exp(-pow((d - R) / (R * .1), 2.));
+  }
+
   // heartbeat ring from behind the brain, washing over the outer surface only, never the cut face.
   // the name still kicks on every beat, so you feel it even when the shell is cut away
   if (uBeat >= 0. && kind == 1) {
-    float rr = length(hp - uPulseFrom);
-    lum += .32 * (1. - uBeat) * exp(-pow((rr - uBeat * 2.2) / .08, 2.));
+    float rr = length(hp - uPulseFrom) + bend * .25;
+    lum += .32 * (1. - uBeat) * exp(-pow((rr - uBeat * 2.2) / .08, 2.)) * shield;
   }
   // a ring from wherever you clicked, outer surface only like the heartbeat
   if (uProbe.w >= 0. && kind == 1) {
