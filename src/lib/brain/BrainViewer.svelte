@@ -54,7 +54,7 @@
 	const FIELD_RADIUS = 46; // css px
 	const FIELD_EASE_MS = 260;
 	const MORPH_MS = 480; // switching planes rotates the cut over instead of jumping
-	const SETTLE_MS = 220; // after slicing stops, loose dots on the cut face fall into the pattern
+	const SCATTER_SPEED = 0.0012; // cut speed (k per ms) where the cut face's dots are fully scattered
 	const FLINCH_MS = 420; // ...and the gap around the brain briefly opens and closes
 	const FLINCH = 0.45; // how much the gap opens
 	const LEAN_EASE_MS = 200; // letters swelling toward the cursor
@@ -101,7 +101,6 @@
 	const FOLLOW_MS = 400; // how lazily it follows
 	const TILT_RANGE = 20; // on phones: degrees of tilt that count as moving the cursor edge to edge
 	const PROBE_MS = 700; // how long the click ring takes to spread
-	const PULSE_BACK = 0.45; // how far behind the brain's center the heartbeat starts
 
 	const FONT = '"Familjen Grotesk Variable", system-ui, sans-serif';
 
@@ -242,9 +241,10 @@
 		let drawnMode: Mode | null = null;
 		let drawnN: [number, number, number] | null = null;
 		let morph: { from: [number, number, number]; t0: number } | null = null;
-		// cut settle and gap flinch, timed from the last change to k
+		// cut settle and gap flinch, driven by how fast the cut is moving
 		let lastK = -1;
-		let cutAt = -1e9;
+		let lastKAt = 0;
+		let cutSpeed = 0; // k per ms, smoothed
 		let cutMoving = false;
 		let flinchAt = -1e9;
 		// letters leaning toward the cursor
@@ -765,17 +765,18 @@
 			}
 			drawnN = [pl.n[0], pl.n[1], pl.n[2]];
 			// slicing: remember when k last moved
-			if (k !== lastK) {
-				if (lastK >= 0) {
-					cutAt = now;
-					cutMoving = true;
-				}
-				lastK = k;
-			} else if (cutMoving && now - cutAt > 70) {
+			const inst = lastK < 0 ? 0 : Math.abs(k - lastK) / Math.max(1, now - lastKAt);
+			lastK = k;
+			lastKAt = now;
+			cutSpeed += (inst - cutSpeed) * 0.3;
+			if (cutSpeed < 1e-6) cutSpeed = 0;
+			if (cutSpeed > SCATTER_SPEED * 0.15) cutMoving = true;
+			else if (cutMoving && cutSpeed < SCATTER_SPEED * 0.03) {
 				cutMoving = false;
 				if (!reduced) flinchAt = now;
 			}
-			const settle = reduced ? 1 : clamp((now - cutAt) / SETTLE_MS, 0, 1);
+			// the dots scatter with the cut's speed and fall into place as it slows
+			const settle = reduced ? 1 : 1 - clamp(cutSpeed / SCATTER_SPEED, 0, 1);
 			const ft = (now - flinchAt) / FLINCH_MS;
 			const flinch = ft >= 0 && ft < 1 ? Math.sin(Math.PI * Math.min(1, ft * 2.2)) * (1 - ft) : 0;
 			const probePh = probe ? (now - probe.t0) / PROBE_MS : -1;
@@ -809,7 +810,8 @@
 				gl!.uniform1f(main.u('uBeat'), beat);
 				gl!.uniform1f(main.u('uDark'), dark);
 				gl!.uniform1f(main.u('uSettle'), settle);
-				gl!.uniform1f(main.u('uSeed'), (now * 0.37) % 97);
+				// the scatter only reshuffles as the cut moves, so a slowing cut calms instead of flickering
+				gl!.uniform1f(main.u('uSeed'), Math.floor(k * 900) % 97);
 				if (hover.b && force > 0.001)
 					gl!.uniform4f(
 						main.u('uCursor'),
@@ -819,8 +821,7 @@
 						FIELD_RADIUS / dot
 					);
 				else gl!.uniform4f(main.u('uCursor'), 0, 0, 0, 1);
-				const back = cam.f.map((x) => x * PULSE_BACK);
-				gl!.uniform3fv(main.u('uPulseFrom'), back);
+				gl!.uniform3fv(main.u('uPulseFrom'), [0, 0, 0]);
 				if (probe && probePh <= 1) gl!.uniform4f(main.u('uProbe'), ...probe.p, probePh);
 				else gl!.uniform4f(main.u('uProbe'), 0, 0, 0, -1);
 				gl!.drawArrays(gl!.TRIANGLES, 0, 3);
@@ -970,7 +971,7 @@
 			if (probe || booting) dirty = true;
 			// cursor resting on the shell raises the field; any movement or leaving drops it
 			// keep drawing while a plane morph, cut settle or gap flinch is playing
-			if (morph || now - cutAt < SETTLE_MS + 20 || now - flinchAt < FLINCH_MS + 20) dirty = true;
+			if (morph || cutSpeed > 0 || now - flinchAt < FLINCH_MS + 20) dirty = true;
 			// letters lean toward a cursor that's over the name rather than the brain
 			const wantLean = !reduced && !!hover.b && !hover.brain && !drag ? 1 : 0;
 			if (Math.abs(wantLean - lean) > 0.001) {
@@ -991,7 +992,8 @@
 				if (nk === 0 || nk === 1) kVel = 0;
 				k = nk;
 				kVel *= Math.exp(-dt / GLIDE_MS);
-				if (Math.abs(kVel) < 1e-6) kVel = 0;
+				// end the glide once it's too slow to see, no creeping tail
+				if (Math.abs(kVel) < 4e-5) kVel = 0;
 				dirty = true;
 			}
 			if (pendingHash && now >= hashAt) {

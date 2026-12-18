@@ -90,7 +90,7 @@ void main() {
 // the dithered brain into its own low-res target; alpha 0 where there's no tissue
 export const fragment = `#version 300 es
 ${march}
-uniform vec3 uPulseFrom;
+uniform vec3 uPulseFrom; // the brain's middle; the beat spreads out from it across the screen
 uniform float uBeat, uDark;
 uniform vec4 uProbe; // xyz: where you clicked, w: ring phase or -1
 uniform float uSettle, uSeed; // cut face: 0 = dots scattered while slicing, 1 = settled
@@ -139,8 +139,15 @@ void main() {
   // heartbeat ring from behind the brain, washing over the outer surface only, never the cut face.
   // the name still kicks on every beat, so you feel it even when the shell is cut away
   if (uBeat >= 0. && kind == 1) {
-    float rr = length(hp - uPulseFrom) + bend * .25;
-    lum += .32 * (1. - uBeat) * exp(-pow((rr - uBeat * 2.2) / .08, 2.)) * shield;
+    // distance across the screen from the brain's middle (depth ignored), so each beat reads as a ring
+    // travelling out over the surface to the edges instead of every point lighting at once
+    vec3 v = hp - uPulseFrom;
+    float rr = length(v - uF * dot(v, uF)) + bend * .2;
+    float front = uBeat * .85;
+    float band = exp(-pow((rr - front) / .045, 2.));
+    // a soft wake just behind the front so it reads as a wave, not a line
+    float tail = smoothstep(front - .16, front, rr) * step(rr, front) * .35;
+    lum += .34 * (1. - uBeat) * (band + tail) * shield;
   }
   // a ring from wherever you clicked, outer surface only like the heartbeat
   if (uProbe.w >= 0. && kind == 1) {

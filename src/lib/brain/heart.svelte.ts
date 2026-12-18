@@ -30,7 +30,7 @@ function wander() {
 	);
 }
 
-const RING_MS = 500;
+const RING_MS = 780; // one ring per beat, slow enough to read as a travelling wave
 let next = 0;
 
 export function beat(now = performance.now()) {
@@ -43,7 +43,9 @@ export function beat(now = performance.now()) {
 export function beatPhase(now: number) {
 	if (!heart.on) return -1;
 	if (!heart.live && now >= next) beat(now);
-	const ph = (now - heart.lastBeat) / RING_MS;
+	// a fast heart gets a quicker ring, so one wave always finishes before the next beat
+	const ringMs = Math.min(RING_MS, (0.85 * 60000) / heart.bpm);
+	const ph = (now - heart.lastBeat) / ringMs;
 	return ph >= 0 && ph <= 1 ? ph : -1;
 }
 
