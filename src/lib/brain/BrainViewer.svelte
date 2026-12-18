@@ -36,7 +36,7 @@
 	const GAP_LEVEL = 0.12; // gap edge sits where the blurred outline falls to this
 	const GAP_SIGMAS = 1.17; // ...which is this many blur sigmas outside the outline
 	const NAME_OPACITY = 1; // 1 = full ink, lower fades the letters toward the paper
-	const BEAT_RIPPLE = 9; // how far the heartbeat wave pushes the letters as it passes, css px
+	const BEAT_RIPPLE = 4; // how far the heartbeat nudges letter edges touching the brain, css px
 	const FRINGE = 0.14; // color split along bent edges, as a fraction of how far they're pushed (0 = off)
 
 	// ascii wake tunables (css px unless noted)

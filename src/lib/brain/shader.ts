@@ -387,8 +387,9 @@ void main() {
     away = length(away) > 1e-4 ? normalize(away) : vec2(0.);
     float front = uWave.x * .95;
     float ring = exp(-pow((rr - front) / .06, 2.)) * pow(sin(3.14159 * pow(uWave.x, .87)), 1.2);
-    // sample from behind the front, so the letters swell outward as it goes by
-    off -= away * ring * uRipple * uDpr;
+    // only the bits of letters right up against the brain give a little, the rest stays put
+    float near = smoothstep(.22, .48, M);
+    off -= away * ring * near * uRipple * uDpr;
   }
   // the hover trail drags the letters a little too, and a dent shoves them back
   off -= (wk.gb * 2. - 1.) * wk.r * uNameWake;
