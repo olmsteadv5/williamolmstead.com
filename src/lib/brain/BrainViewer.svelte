@@ -1318,11 +1318,15 @@
 		};
 	});
 
-	// drag rotates, two fingers slide the cut
+	// drag rotates, two fingers slide the cut up/down or turn it sideways
 	// eslint-disable-next-line svelte/prefer-svelte-reactivity -- plain lookup, nothing renders from it
 	const pointers = new Map<number, { x: number; y: number }>();
 	let drag: { x: number; y: number; yaw: number; pitch: number; moved: boolean } | null = null;
-	let pinch: { y: number; k: number } | null = null;
+	// axis: which way the two-finger gesture locked once it started moving
+	let pinch: { x: number; y: number; k: number; yaw: number; axis: 'x' | 'y' | null } | null = null;
+	// trackpad swipes lock to one direction per gesture the same way
+	let wheelAxis: 'x' | 'y' | null = null;
+	let wheelAt = 0;
 	let dragging = $state(false);
 
 	// mouse hover feeds the ascii wake. positions are css px from the canvas' bottom left
@@ -1424,6 +1428,7 @@
 	}
 
 	const avgY = () => [...pointers.values()].reduce((s, p) => s + p.y, 0) / pointers.size;
+	const avgX = () => [...pointers.values()].reduce((s, p) => s + p.x, 0) / pointers.size;
 
 	function startDrag(x: number, y: number) {
 		drag = { x, y, yaw: baseYaw, pitch: basePitch, moved: false };
@@ -1449,7 +1454,7 @@
 		} else {
 			drag = null;
 			hold = null;
-			pinch = { y: avgY(), k };
+			pinch = { x: avgX(), y: avgY(), k, yaw: baseYaw, axis: null };
 		}
 	}
 	const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1459,8 +1464,16 @@
 		if (!pointers.has(e.pointerId)) return;
 		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 		if (pinch && pointers.size >= 2) {
-			kVel = 0;
-			setCut(pinch.k - (avgY() - pinch.y) * 0.003);
+			const dx = avgX() - pinch.x;
+			const dy = avgY() - pinch.y;
+			if (!pinch.axis && Math.hypot(dx, dy) > 8) pinch.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+			if (pinch.axis === 'x') {
+				baseYaw = pinch.yaw - dx * 0.4;
+				rotated = true;
+			} else if (pinch.axis === 'y') {
+				kVel = 0;
+				setCut(pinch.k - dy * 0.003);
+			}
 			touched = true;
 			dirty = true;
 			return;
@@ -1532,9 +1545,28 @@
 	function onWheel(e: WheelEvent) {
 		e.preventDefault();
 		const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
-		const dk = e.deltaY * unit * 0.0006;
+		const now = performance.now();
+		// a new gesture after a short pause picks its direction again
+		if (now - wheelAt > 160) wheelAxis = null;
+		wheelAt = now;
+		if (!wheelAxis && (e.deltaX || e.deltaY))
+			wheelAxis = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? 'x' : 'y';
 		touched = true;
 		dirty = true;
+		// sideways swipe turns the brain, same feel as dragging
+		if (wheelAxis === 'x') {
+			const dx = -e.deltaX * unit;
+			baseYaw -= dx * 0.4;
+			rotated = true;
+			const sp = Math.abs(dx) / 16;
+			if (sp > 0.01) {
+				spin.x = Math.sign(dx);
+				spin.y = 0;
+				spin.a = Math.max(spin.a, clamp(sp / SPIN_FULL, 0, 1));
+			}
+			return;
+		}
+		const dk = e.deltaY * unit * 0.0006;
 		// pushing past either end squashes the brain against it instead; it springs back
 		if (!calm() && ((k >= 1 && dk > 0) || (k <= 0 && dk < 0))) {
 			over = clamp(over + dk * 0.5 * (1 - Math.abs(over) / OVER_MAX), -OVER_MAX, OVER_MAX);
