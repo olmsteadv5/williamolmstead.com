@@ -139,7 +139,7 @@ precision highp float;
 uniform sampler2D uBrain, uField, uName, uGapField, uWake, uGlyphs;
 uniform vec3 uInk, uPaper;
 uniform vec2 uRes;
-uniform float uLens, uGapLevel, uNameOpacity, uDpr, uCell, uPull, uGlyphN;
+uniform float uLens, uGapLevel, uNameOpacity, uFringe, uDpr, uCell, uPull, uGlyphN;
 out vec4 o;
 
 float hash(vec2 c) { return fract(sin(dot(c, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -183,12 +183,18 @@ void main() {
   vec2 dir = length(g) > 1e-6 ? normalize(g) : vec2(0);
   // pull samples from toward the brain, so letters bulge outward near the edge
   vec2 off = uLens * dir * smoothstep(0., .5, M) * (1. - M);
-  vec2 q = (gl_FragCoord.xy + off) / uRes;
-  float a = texture(uName, vec2(q.x, 1. - q.y)).a;
+  // red pushed a little further, blue a little less: a lens-like color split that only shows where letters bend
+  vec2 qr = (gl_FragCoord.xy + off * (1. + uFringe)) / uRes;
+  vec2 qg = (gl_FragCoord.xy + off) / uRes;
+  vec2 qb = (gl_FragCoord.xy + off * (1. - uFringe)) / uRes;
+  vec3 a = vec3(
+    texture(uName, vec2(qr.x, 1. - qr.y)).a,
+    texture(uName, vec2(qg.x, 1. - qg.y)).a,
+    texture(uName, vec2(qb.x, 1. - qb.y)).a);
   // thin empty gap that hugs the outline, dips included
   float gp = texture(uGapField, uv).r;
-  a *= 1. - smoothstep(uGapLevel * .7, uGapLevel, gp);
-  o = vec4(mix(uPaper, uInk, a * uNameOpacity), 1.);
+  a *= (1. - smoothstep(uGapLevel * .7, uGapLevel, gp)) * uNameOpacity;
+  o = vec4(mix(uPaper, uInk, a), 1.);
 }`;
 
 // cursor wake: r = strength, gb = motion direction. decays each frame, stamped along the cursor's path

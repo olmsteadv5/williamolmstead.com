@@ -31,6 +31,7 @@
 	const GAP_SIGMAS = 1.17; // ...which is this many blur sigmas outside the outline
 	const NAME_OPACITY = 1; // 1 = full ink, lower fades the letters toward the paper
 	const BEAT_KICK = 18; // extra push on each heartbeat
+	const FRINGE = 0.1; // color split along bent edges, as a fraction of how far they're pushed (0 = off)
 
 	// ascii wake tunables (css px unless noted)
 	const WAKE_REACH = 56; // how wide a path the cursor leaves
@@ -43,13 +44,13 @@
 	const MAX_DPR = 2;
 	const MASK_DIV = 2; // mask is this many times smaller than the brain buffer
 	const NAME_LINES = ['WILLIAM', 'OLMSTEAD'];
-	const NAME_WEIGHT = 800;
-	const NAME_TRACKING = -0.04; // em, tighter than the font's default
+	const NAME_WEIGHT = 700;
+	const NAME_TRACKING = -0.03; // em, tighter than the font's default
 	const NAME_MARGIN = 0.06; // clear border around the name, as a fraction of the stage's short side
 	const NAME_LINE_GAP = 0.02; // fraction of the block's height between the two words
 	const NAME_ASPECT = 1.2; // the name block is always this wide per unit of height
 	const BRAIN_FILL = 0.78; // brain's side-on width as a fraction of the block's width
-	const FONT = '"Bricolage Grotesque Variable", "Hanken Grotesk Variable", system-ui, sans-serif';
+	const FONT = '"Familjen Grotesk Variable", "Hanken Grotesk Variable", system-ui, sans-serif';
 
 	let stage: HTMLDivElement;
 	let canvas: HTMLCanvasElement;
@@ -234,6 +235,7 @@
 			gl!.uniform1i(comp.u('uGapField'), 5);
 			gl!.uniform1f(comp.u('uGapLevel'), GAP_LEVEL);
 			gl!.uniform1f(comp.u('uNameOpacity'), NAME_OPACITY);
+			gl!.uniform1f(comp.u('uFringe'), FRINGE);
 			gl!.uniform1i(comp.u('uWake'), 6);
 			gl!.uniform1i(comp.u('uGlyphs'), 7);
 			gl!.uniform1f(comp.u('uCell'), GLYPH_CELL);
