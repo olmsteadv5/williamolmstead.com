@@ -6,6 +6,7 @@
 		camera,
 		clamp,
 		cutPlane,
+		sideFacing,
 		loadVolume,
 		mmToBox,
 		modes,
@@ -30,7 +31,21 @@
 	let yaw = 155;
 	let pitch = 18;
 	let k = 0.3;
+	let side = 1;
 	let dirty = true;
+
+	function lockSide() {
+		side = sideFacing(mode, camera(yaw, pitch));
+	}
+
+	// starting a fresh cut picks the side you're looking from
+	function setCut(next: number) {
+		next = clamp(next, 0, 1);
+		if (k <= 0.001 && next > 0.001) lockSide();
+		k = next;
+		touched = true;
+		dirty = true;
+	}
 
 	function markDirty() {
 		dirty = true;
@@ -38,6 +53,7 @@
 
 	function setMode(m: Mode) {
 		mode = m;
+		lockSide();
 		touched = true;
 		dirty = true;
 	}
@@ -142,7 +158,7 @@
 
 		function draw(beat: number) {
 			const cam = camera(yaw, pitch);
-			const pl = cutPlane(mode, cam, vol.half, k);
+			const pl = cutPlane(mode, cam, vol.half, k, side);
 			const aspect = canvas.width / canvas.height;
 			gl!.uniform3fv(U.uR, cam.r);
 			gl!.uniform3fv(U.uU, cam.u);
@@ -186,6 +202,7 @@
 				ro = new ResizeObserver(resize);
 				ro.observe(stage);
 				resize();
+				lockSide();
 				status = '';
 				raf = requestAnimationFrame(loop);
 			})
@@ -232,7 +249,7 @@
 		if (!pointers.has(e.pointerId)) return;
 		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 		if (pinch && pointers.size >= 2) {
-			k = clamp(pinch.k - (avgY() - pinch.y) * 0.003, 0, 1);
+			setCut(pinch.k - (avgY() - pinch.y) * 0.003);
 			touched = true;
 			dirty = true;
 			return;
@@ -268,7 +285,7 @@
 	function onWheel(e: WheelEvent) {
 		e.preventDefault();
 		const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
-		k = clamp(k + e.deltaY * unit * 0.0006, 0, 1);
+		setCut(k + e.deltaY * unit * 0.0006);
 		touched = true;
 		dirty = true;
 	}
@@ -284,7 +301,7 @@
 		if (!s) return;
 		e.preventDefault();
 		yaw += s[0];
-		k = clamp(k + s[1], 0, 1);
+		setCut(k + s[1]);
 		touched = true;
 		dirty = true;
 	}
