@@ -57,6 +57,16 @@
 	const NAME_LINE_GAP = 0.02; // fraction of the block's height between the two words
 	const NAME_ASPECT = 1.2; // the name block is always this wide per unit of height
 	const BRAIN_FILL = 0.78; // brain's side-on width as a fraction of the block's width
+	// the info line under the name. labels switch on their own once the data is really mine
+	const SCAN_IS_MINE = false; // flip to true when the template is swapped for my own MRI
+	const SCAN_LABEL = {
+		mine: 'Scan of my real brain · 2019',
+		template: 'Template brain · my 2019 scan soon'
+	};
+	const SCAN_SHORT = { mine: 'My brain · 2019', template: 'Template brain' };
+	const HEART_LABEL = { live: 'Live heart rate · Oura Ring', sim: 'Heart rate · simulated' };
+	const HEART_SHORT = { live: 'Live · Oura', sim: 'Simulated' };
+
 	// interaction tunables
 	const LENS_MIN_MASS = 0.2; // lens strength left when almost all the brain is cut away
 	const FOLLOW_YAW = 22; // degrees the brain turns toward the cursor, edge to edge
@@ -73,7 +83,8 @@
 	let mode = $state<Mode>('sag');
 	let status = $state('Loading brain…');
 	let touched = $state(false);
-	let coarse = $state(false);
+	// where the name block sits, in css px, so the info line can tuck under it
+	let block = $state({ x: 0, y: 0, w: 0, h: 0 });
 
 	// view state the render loop reads directly
 	let yaw = 155;
@@ -121,7 +132,6 @@
 
 		const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 		if (reduced) heart.on = false;
-		coarse = matchMedia('(pointer: coarse)').matches;
 
 		let vol: Volume;
 		let raf = 0;
@@ -371,6 +381,8 @@
 			canvas.height = Math.max(2, Math.round(r.height * dpr));
 			brainW = Math.max(2, Math.round(r.width / DOT));
 			brainH = Math.max(2, Math.round(r.height / DOT));
+			const nb = nameBlock(brainW, brainH);
+			block = { x: nb.x * DOT, y: nb.y * DOT, w: nb.w * DOT, h: nb.h * DOT };
 			maskW = Math.max(1, Math.round(brainW / MASK_DIV));
 			maskH = Math.max(1, Math.round(brainH / MASK_DIV));
 			gl!.activeTexture(gl!.TEXTURE4);
@@ -897,57 +909,61 @@
 		{#if status}
 			<p class="status">{status}</p>
 		{/if}
-	</div>
 
-	<div class="bar">
-		<p class="read">
-			{#if !touched}
-				Drag to turn · {coarse ? 'two fingers' : 'scroll'} to slice
-			{/if}
-		</p>
+		{#if !status && block.w}
+			<div
+				class="info"
+				style:left="{block.x}px"
+				style:top="{block.y + block.h}px"
+				style:width="{block.w}px"
+			>
+				<span class="scan">
+					<span class="long">{SCAN_IS_MINE ? SCAN_LABEL.mine : SCAN_LABEL.template}</span>
+					<span class="short">{SCAN_IS_MINE ? SCAN_SHORT.mine : SCAN_SHORT.template}</span>
+				</span>
 
-		<div class="modes" role="group" aria-label="Cutting plane">
-			{#each modes as m (m.id)}
-				<button type="button" aria-pressed={mode === m.id} onclick={() => setMode(m.id)}>
-					{m.name}
+				<span class="planes" role="group" aria-label="Cutting plane">
+					{#each modes as m (m.id)}
+						<button type="button" aria-pressed={mode === m.id} onclick={() => setMode(m.id)}>
+							{m.name}
+						</button>
+					{/each}
+				</span>
+
+				<button
+					type="button"
+					class="hr"
+					aria-pressed={heart.on}
+					aria-label="{heart.live ? HEART_LABEL.live : HEART_LABEL.sim}, {heart.bpm} bpm. {heart.on
+						? 'Turn the pulse off'
+						: 'Turn the pulse on'}"
+					onclick={() => {
+						heart.on = !heart.on;
+						markDirty();
+					}}
+				>
+					<span class="long">{heart.live ? HEART_LABEL.live : HEART_LABEL.sim}</span>
+					<span class="short">{heart.live ? HEART_SHORT.live : HEART_SHORT.sim}</span>
+					{#key heart.lastBeat}
+						<span class="heart" class:beat={heart.on} aria-hidden="true">♥</span>
+					{/key}
+					<span class="num"><Rolling value={heart.bpm} dir={heart.trend} /></span>
 				</button>
-			{/each}
-		</div>
-
-		<div class="tools">
-			<button
-				type="button"
-				class="pill"
-				aria-pressed={heart.on}
-				aria-label={heart.on ? 'Turn heartbeat off' : 'Turn heartbeat on'}
-				title={heart.live ? 'Live heart rate' : 'Simulated heart rate'}
-				onclick={() => {
-					heart.on = !heart.on;
-					markDirty();
-				}}
-			>
-				{#key heart.lastBeat}
-					<svg class="heart" class:beat={heart.on} viewBox="0 0 24 24" aria-hidden="true">
-						<path
-							d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2z"
-						/>
-					</svg>
-				{/key}
-				<span class="bpm"><Rolling value={heart.bpm} dir={heart.trend} /></span>
-			</button>
-			<button
-				type="button"
-				class="round"
-				aria-label={theme.current === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-				onclick={toggleTheme}
-			>
-				<svg viewBox="0 0 24 24" aria-hidden="true">
-					<circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6" />
-					<path d="M12 4.5a7.5 7.5 0 0 1 0 15z" fill="currentColor" />
-				</svg>
-			</button>
-		</div>
+			</div>
+		{/if}
 	</div>
+
+	<button
+		type="button"
+		class="theme"
+		aria-label={theme.current === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+		onclick={toggleTheme}
+	>
+		<svg viewBox="0 0 24 24" aria-hidden="true">
+			<circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6" />
+			<path d="M12 4.5a7.5 7.5 0 0 1 0 15z" fill="currentColor" />
+		</svg>
+	</button>
 </main>
 
 <style>
@@ -990,22 +1006,26 @@
 		font-size: 14px;
 	}
 
-	.bar {
-		display: grid;
-		grid-template-columns: 1fr auto 1fr;
-		align-items: center;
-		gap: 16px;
-		padding: 12px clamp(16px, 3vw, 32px) max(20px, env(safe-area-inset-bottom));
-		font-size: 13px;
-	}
-
-	.read {
-		margin: 0;
+	/* one thin terminal-ish line tucked under OLMSTEAD */
+	.info {
+		position: absolute;
+		display: flex;
+		justify-content: space-between;
+		align-items: baseline;
+		gap: 1em;
+		padding-top: 0.9em;
+		font:
+			400 clamp(9.5px, 0.8vw, 12px) / 1.25 'Syne Mono',
+			ui-monospace,
+			monospace;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
 		color: var(--mute);
-		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
+		pointer-events: none;
+	}
+	.info > * {
+		pointer-events: auto;
 	}
 
 	button {
@@ -1013,78 +1033,53 @@
 		color: inherit;
 		background: none;
 		border: 0;
+		padding: 0;
 		cursor: pointer;
+		text-transform: inherit;
+		letter-spacing: inherit;
 		-webkit-tap-highlight-color: transparent;
 	}
 
-	.modes {
-		display: flex;
-		padding: 3px;
-		border: 1px solid var(--line);
-		border-radius: 999px;
-	}
-	.modes button {
-		padding: 7px 14px;
-		border-radius: 999px;
-		color: var(--mute);
-		letter-spacing: 0.01em;
-		transition:
-			color 0.15s,
-			background-color 0.15s;
-	}
-	.modes button:hover {
-		color: var(--ink);
-	}
-	.modes button[aria-pressed='true'] {
-		background: var(--ink);
-		color: var(--paper);
-	}
-
-	.tools {
-		display: flex;
-		justify-content: flex-end;
-		gap: 8px;
-	}
-	.pill,
-	.round {
+	.planes {
 		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		height: 36px;
-		border: 1px solid var(--line);
-		border-radius: 999px;
-		color: var(--mute);
+		gap: 1.4em;
+	}
+	.planes button {
+		padding-bottom: 2px;
+		border-bottom: 1px solid transparent;
 		transition:
 			color 0.15s,
 			border-color 0.15s;
 	}
-	.pill {
-		gap: 6px;
-		padding: 0 13px 0 11px;
-	}
-	.round {
-		width: 36px;
-	}
-	.pill:hover,
-	.round:hover {
-		color: var(--ink);
-		border-color: var(--mute);
-	}
-	.pill[aria-pressed='true'] {
+	.planes button:hover {
 		color: var(--ink);
 	}
-	svg {
-		width: 16px;
-		height: 16px;
+	.planes button[aria-pressed='true'] {
+		color: var(--ink);
+		border-bottom-color: currentColor;
+	}
+
+	.hr {
+		display: inline-flex;
+		align-items: baseline;
+		gap: 0.6em;
+		transition: color 0.15s;
+	}
+	.hr:hover {
+		color: var(--ink);
+	}
+	.num {
+		color: var(--ink);
 	}
 	.heart {
-		fill: none;
-		stroke: currentColor;
-		stroke-width: 1.8;
+		display: inline-block;
+		color: var(--acc);
 	}
-	.pill[aria-pressed='true'] .heart {
-		fill: var(--acc);
-		stroke: var(--acc);
+	.hr[aria-pressed='false'] .heart {
+		color: var(--mute);
+	}
+	.hr[aria-pressed='false'] .num {
+		color: var(--mute);
 	}
 	.heart.beat {
 		animation: thump 0.4s ease-out;
@@ -1092,40 +1087,45 @@
 	/* peaks ~80ms in, same as the ring and the letter kick */
 	@keyframes thump {
 		20% {
-			transform: scale(1.25);
+			transform: scale(1.35);
 		}
 	}
-	.bpm {
-		font-variant-numeric: tabular-nums;
+
+	.short {
+		display: none;
 	}
-	.pill[aria-pressed='false'] .bpm {
-		text-decoration: line-through;
+	@media (max-width: 600px) {
+		.long {
+			display: none;
+		}
+		.short {
+			display: inline;
+		}
+	}
+
+	/* theme toggle, up in the corner, outside the name's frame */
+	.theme {
+		position: fixed;
+		top: 12px;
+		right: 12px;
+		width: 28px;
+		height: 28px;
+		display: grid;
+		place-items: center;
+		color: var(--mute);
+		transition: color 0.15s;
+	}
+	.theme:hover {
+		color: var(--ink);
+	}
+	.theme svg {
+		width: 16px;
+		height: 16px;
 	}
 
 	@media (prefers-reduced-motion: reduce) {
 		.heart.beat {
 			animation: none;
-		}
-	}
-
-	@media (max-width: 640px) {
-		.bar {
-			grid-template-columns: 1fr auto;
-			row-gap: 12px;
-		}
-		.read {
-			grid-row: 1;
-		}
-		.tools {
-			grid-row: 1;
-		}
-		.modes {
-			grid-row: 2;
-			grid-column: 1 / -1;
-			justify-self: center;
-		}
-		.modes button {
-			padding: 7px 11px;
 		}
 	}
 </style>

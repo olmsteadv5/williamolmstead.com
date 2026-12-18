@@ -1,6 +1,7 @@
 @import 'tailwindcss';
 @import '@fontsource-variable/hanken-grotesk';
 @import '@fontsource-variable/familjen-grotesk';
+@import '@fontsource/syne-mono';
 @plugin '@tailwindcss/typography';
 
 :root {
