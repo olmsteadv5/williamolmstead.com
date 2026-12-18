@@ -58,8 +58,8 @@
 	const NAME_ASPECT = 1.2; // the name block is always this wide per unit of height
 	const BRAIN_FILL = 0.78; // brain's side-on width as a fraction of the block's width
 	// the info line under the name
-	const SCAN_LABEL = 'My brain · MRI · 2019';
-	const SCAN_SHORT = 'MRI · 2019';
+	const SCAN_LABEL = 'My 2019 MRI brain scan';
+	const SCAN_SHORT = 'My 2019 MRI';
 	const HEART_SOURCE = 'Live · Oura Ring';
 	// the line's text is this fraction of the name block's width, so it keeps the same proportions at any zoom
 	const INFO_SIZE = 0.0144;
@@ -1000,7 +1000,6 @@
 				style:width="{block.w}px"
 			>
 				<span class="scan">
-					<span class="k">Scan</span>
 					<span class="long">{SCAN_LABEL}</span>
 					<span class="short">{SCAN_SHORT}</span>
 				</span>
@@ -1037,7 +1036,6 @@
 					{/key}
 					<span class="num"><Rolling value={heart.bpm} dir={heart.trend} /></span>
 					<span class="k unit">bpm</span>
-					<span class="long src">· {HEART_SOURCE}</span>
 				</button>
 			</div>
 		{/if}
@@ -1096,7 +1094,7 @@
 		font-size: 14px;
 	}
 
-	/* a caption strip under OLMSTEAD: hairline, then grey labels with ink values */
+	/* a caption strip under OLMSTEAD: grey labels, ink values */
 	.info {
 		position: absolute;
 		/* equal side columns keep the plane selector dead center */
@@ -1104,7 +1102,7 @@
 		grid-template-columns: 1fr auto 1fr;
 		align-items: baseline;
 		gap: 1em;
-		padding-top: 1.25em;
+		padding-top: 0.45em;
 		/* pulled in a little so the ends line up with the round O and D, not their bounding box */
 		padding-inline: 1.6%;
 		box-sizing: border-box;
@@ -1119,16 +1117,6 @@
 		color: var(--ink);
 		white-space: nowrap;
 		pointer-events: none;
-	}
-	.info::before {
-		content: '';
-		position: absolute;
-		top: 0.55em;
-		left: 1.6%;
-		right: 1.6%;
-		height: 1px;
-		background: var(--ink);
-		opacity: 0.22;
 	}
 	.info > * {
 		pointer-events: auto;
@@ -1181,9 +1169,6 @@
 	}
 	.unit {
 		margin: 0 0 0 0.5em;
-	}
-	.src {
-		margin-left: 0.6em;
 	}
 	.num {
 		color: var(--ink);
