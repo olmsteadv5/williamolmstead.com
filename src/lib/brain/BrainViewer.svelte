@@ -587,26 +587,22 @@
 			readDetail = r.detail;
 		}
 
-		// slice link: #sag-36@155,18 is mode, slice number, then yaw,pitch. the view plane stores % deep
+		// slice link: #sag-36@155,18 is mode, slice number, then yaw,pitch
 		let lastHash = '';
 		let pendingHash: string | null = null;
 		let hashAt = 0;
 		const axisOf = (m: Mode) => (m === 'sag' ? 0 : m === 'cor' ? 1 : 2);
 
 		function hashFor(pl: ReturnType<typeof cutPlane>) {
-			let pos: number;
-			if (mode === 'view') pos = Math.round(k * 100);
-			else {
-				const i = axisOf(mode);
-				const tx = (pl.n[i] * pl.d) / (2 * vol.half[i]) + 0.5;
-				pos = clamp(Math.round(tx * vol.dims[i]), 0, vol.dims[i]);
-			}
+			const i = axisOf(mode);
+			const tx = (pl.n[i] * pl.d) / (2 * vol.half[i]) + 0.5;
+			const pos = clamp(Math.round(tx * vol.dims[i]), 0, vol.dims[i]);
 			const y = Math.round(((yaw % 360) + 360) % 360);
 			return `#${mode}-${pos}@${y},${Math.round(pitch)}`;
 		}
 
 		function applyHash(h: string) {
-			const m = /^#(sag|cor|axi|view)-(\d+)(?:@(-?\d+),(-?\d+))?$/.exec(h);
+			const m = /^#(sag|cor|axi)-(\d+)(?:@(-?\d+),(-?\d+))?$/.exec(h);
 			if (!m) return false;
 			mode = m[1] as Mode;
 			if (m[3] !== undefined) {
@@ -614,13 +610,10 @@
 				pitch = clamp(+m[4], -80, 80);
 			}
 			const pos = +m[2];
-			if (mode === 'view') k = clamp(pos / 100, 0, 1);
-			else {
-				// undo the readout's math: the cut peels from whichever side the camera is on
-				const i = axisOf(mode);
-				const s = camera(yaw, pitch).c[i] >= 0 ? 1 : -1;
-				k = clamp((1 - s * ((2 * pos) / vol.dims[i] - 1)) / 2, 0, 1);
-			}
+			// undo the readout's math: the cut peels from whichever side the camera is on
+			const i = axisOf(mode);
+			const s = camera(yaw, pitch).c[i] >= 0 ? 1 : -1;
+			k = clamp((1 - s * ((2 * pos) / vol.dims[i] - 1)) / 2, 0, 1);
 			kVel = 0;
 			rotated = true;
 			touched = true;

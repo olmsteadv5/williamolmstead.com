@@ -1,11 +1,10 @@
 export type Vec3 = [number, number, number];
-export type Mode = 'sag' | 'cor' | 'axi' | 'view';
+export type Mode = 'sag' | 'cor' | 'axi';
 
 export const modes: { id: Mode; name: string }[] = [
 	{ id: 'sag', name: 'Sagittal' },
 	{ id: 'cor', name: 'Coronal' },
-	{ id: 'axi', name: 'Axial' },
-	{ id: 'view', name: 'View plane' }
+	{ id: 'axi', name: 'Axial' }
 ];
 
 export type Volume = {
@@ -66,14 +65,10 @@ const axis = (mode: Mode): Vec3 =>
 
 // k in [0,1]: 0 = uncut, 1 = cut all the way through
 export function cutPlane(mode: Mode, cam: ReturnType<typeof camera>, half: Vec3, k: number) {
-	let n: Vec3;
-	if (mode === 'view') n = cam.c;
-	else {
-		const a = axis(mode);
-		// flip so the cut always peels toward the viewer
-		const s = dot(a, cam.c) >= 0 ? 1 : -1;
-		n = [a[0] * s, a[1] * s, a[2] * s];
-	}
+	const a = axis(mode);
+	// flip so the cut always peels toward the viewer
+	const s = dot(a, cam.c) >= 0 ? 1 : -1;
+	const n: Vec3 = [a[0] * s, a[1] * s, a[2] * s];
 	const ext = Math.abs(n[0]) * half[0] + Math.abs(n[1]) * half[1] + Math.abs(n[2]) * half[2];
 	return { n, ext, d: ext * (1 - 2 * k) };
 }
@@ -81,7 +76,6 @@ export function cutPlane(mode: Mode, cam: ReturnType<typeof camera>, half: Vec3,
 export function readout(mode: Mode, v: Volume, plane: ReturnType<typeof cutPlane>, k: number) {
 	const name = modes.find((m) => m.id === mode)!.name;
 	if (k <= 0.001) return { name, detail: 'uncut' };
-	if (mode === 'view') return { name, detail: `${Math.round(k * 100)}% deep` };
 	const i = mode === 'sag' ? 0 : mode === 'cor' ? 1 : 2;
 	const tx = (plane.n[i] * plane.d) / (2 * v.half[i]) + 0.5;
 	const mm = Math.round(v.origin_mm[i] + tx * v.dims[i] * v.vox);
