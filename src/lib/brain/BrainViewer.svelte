@@ -72,7 +72,7 @@
 	const SQUASH = 1.6; // overscroll to squash
 	const OVER_HZ = 4.2; // overscroll spring
 	const OVER_DAMP = 0.42;
-	const FLOOD_MS = 900; // theme switch spreading out from the brain // theme switch spreading out from the brain
+	const FLOOD_MS = 900; // theme switch spreading out from the brain
 	// mirrors layout.css, so the flood can paint the new theme before the page flips
 	const PALETTE = {
 		light: { ink: '#141414', paper: '#f3f1ec' },
