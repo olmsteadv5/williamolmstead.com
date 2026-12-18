@@ -67,9 +67,10 @@
 	const INFO_SMALL = 9.5;
 
 	// boot: a tiny preview types in as ascii, then resolves into dither once the full scan is in
-	const BOOT_TYPE_MS = 550; // ascii typing in from the center
-	const BOOT_MIN_MS = 650; // the ascii brain stays at least this long, even on a fast connection
+	const BOOT_TYPE_MS = 900; // ascii growing out from the center
+	const BOOT_HOLD_MS = 300; // the finished ascii brain holds this long before resolving, even on a fast connection
 	const BOOT_REVEAL_MS = 1000; // cells resolving into dither
+	const NAME_IN_MS = 1800; // the name bleeding in, same pace however fast the scan loads
 
 	// interaction tunables
 	const LENS_MIN_MASS = 0.2; // lens strength left when almost all the brain is cut away
@@ -187,11 +188,16 @@
 			const typed = reduced ? 1 : clamp((now - bootT0) / BOOT_TYPE_MS, 0, 1);
 			let ascii = 1;
 			if (fullAt) {
-				const start = Math.max(fullAt, bootT0 + BOOT_MIN_MS);
+				const start = Math.max(fullAt, bootT0 + BOOT_TYPE_MS + BOOT_HOLD_MS);
 				ascii = reduced ? 0 : 1 - clamp((now - start) / BOOT_REVEAL_MS, 0, 1);
 			}
-			if (ascii <= 0) booting = false;
+			if (ascii <= 0 && nameIn(now) >= 1) booting = false;
 			return [typed, ascii];
+		}
+		function nameIn(now: number) {
+			if (reduced) return 1;
+			const t = clamp((now - bootT0) / NAME_IN_MS, 0, 1);
+			return 1 - (1 - t) ** 3;
 		}
 		let tissue = new Float32Array(0);
 
@@ -623,6 +629,7 @@
 			gl!.useProgram(comp.p);
 			gl!.uniform1f(comp.u('uDpr'), dpr);
 			gl!.uniform2f(comp.u('uBoot'), ...bootNow(now));
+			gl!.uniform1f(comp.u('uNameIn'), booting ? nameIn(now) : 1);
 			gl!.uniform1f(comp.u('uNameWake'), NAME_WAKE * dpr);
 			const kick = reduced ? 0 : BEAT_KICK * beatEnvelope(now);
 			// less brain left, less bend
@@ -755,6 +762,7 @@
 					});
 				addEventListener('hashchange', onHashChange);
 				addEventListener('pointermove', trackCursor);
+				addEventListener('keydown', onDigit);
 				// phones: android sends tilt straight away, ios after askTilt on the first tap
 				if (matchMedia('(pointer: coarse)').matches) {
 					const D = (globalThis as unknown as { DeviceOrientationEvent?: OrientPerm })
@@ -791,6 +799,7 @@
 			gone = true;
 			removeEventListener('hashchange', onHashChange);
 			removeEventListener('pointermove', trackCursor);
+			removeEventListener('keydown', onDigit);
 			removeEventListener('deviceorientation', onOrient);
 			removeEventListener('touchend', askTilt);
 			document.documentElement.removeEventListener('pointerleave', cursorGone);
@@ -994,6 +1003,13 @@
 		else kVel += dk / GLIDE_MS;
 	}
 
+	// 1 / 2 / 3 switch planes from anywhere on the page
+	function onDigit(e: KeyboardEvent) {
+		if (e.metaKey || e.ctrlKey || e.altKey) return;
+		const m = ({ '1': 'sag', '2': 'cor', '3': 'axi' } as Record<string, Mode>)[e.key];
+		if (m) setMode(m);
+	}
+
 	function onKey(e: KeyboardEvent) {
 		const step: Record<string, [number, number]> = {
 			ArrowLeft: [-6, 0],
@@ -1042,28 +1058,29 @@
 				style:top="{block.y + block.h}px"
 				style:width="{block.w}px"
 			>
-				<span class="scan">
+				<span class="scan chip">
+					<span class="sq" aria-hidden="true"></span>
 					<span class="long">{SCAN_LABEL}</span>
 					<span class="short">{SCAN_SHORT}</span>
 				</span>
 
 				<span class="planes" role="group" aria-label="Cutting plane">
-					{#each modes as m (m.id)}
+					{#each modes as m, i (m.id)}
 						<button
 							type="button"
 							aria-pressed={mode === m.id}
-							aria-label={m.name}
-							title={m.name}
+							aria-label="{m.name} (key {i + 1})"
+							title="{m.name} · press {i + 1}"
 							onclick={() => setMode(m.id)}
 						>
-							{m.id}
+							{m.id}<kbd aria-hidden="true">{i + 1}</kbd>
 						</button>
 					{/each}
 				</span>
 
 				<button
 					type="button"
-					class="hr"
+					class="hr chip"
 					aria-pressed={heart.on}
 					aria-label="Heart rate {heart.bpm} bpm, {HEART_SOURCE}. {heart.on
 						? 'Turn the pulse off'
@@ -1073,12 +1090,11 @@
 						markDirty();
 					}}
 				>
-					<span class="k">Pulse</span>
 					{#key heart.lastBeat}
 						<span class="dot" class:beat={heart.on} aria-hidden="true"></span>
 					{/key}
 					<span class="num"><Rolling value={heart.bpm} dir={heart.trend} /></span>
-					<span class="k unit">bpm</span>
+					<span class="unit">bpm</span>
 				</button>
 			</div>
 		{/if}
@@ -1137,36 +1153,34 @@
 		font-size: 14px;
 	}
 
-	/* a caption strip under OLMSTEAD: grey labels, ink values */
+	/* the strip under OLMSTEAD: hard-edged blocks, thin rules, key chips */
 	.info {
 		position: absolute;
 		/* equal side columns keep the plane selector dead center */
 		display: grid;
 		grid-template-columns: 1fr auto 1fr;
-		align-items: baseline;
+		align-items: center;
 		gap: 1em;
-		padding-top: 0.45em;
+		padding-top: 0.5em;
 		/* pulled in a little so the ends line up with the round O and D, not their bounding box */
 		padding-inline: 1.6%;
 		box-sizing: border-box;
 		font:
-			400 1em / 1.25 'Syne Mono',
+			400 1em / 1 'Syne Mono',
 			ui-monospace,
 			monospace;
 		/* syne mono has one weight; a hairline stroke thickens it a touch */
 		-webkit-text-stroke: 0.023em currentColor;
 		text-transform: uppercase;
-		letter-spacing: 0.12em;
+		letter-spacing: 0.1em;
 		color: var(--ink);
 		white-space: nowrap;
 		pointer-events: none;
+		--rule: color-mix(in srgb, var(--ink) 22%, transparent);
+		--block: color-mix(in srgb, var(--ink) 7%, transparent);
 	}
 	.info > * {
 		pointer-events: auto;
-	}
-	.k {
-		color: var(--mute);
-		margin-right: 0.6em;
 	}
 
 	button {
@@ -1181,55 +1195,90 @@
 		-webkit-tap-highlight-color: transparent;
 	}
 
+	/* thin-ruled box, square corners */
+	.chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.7em;
+		height: 2.1em;
+		padding: 0 0.8em;
+		border: 1px solid var(--rule);
+		box-sizing: border-box;
+	}
 	.scan {
 		justify-self: start;
 	}
+	.sq {
+		width: 0.45em;
+		height: 0.45em;
+		background: var(--acc);
+	}
+
+	/* segmented selector: blocks butted together, the active one solid accent */
 	.planes {
 		justify-self: center;
 		display: inline-flex;
-		gap: 1.6em;
 	}
 	.planes button {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.7em;
+		height: 2.1em;
+		padding: 0 0.9em;
+		background: var(--block);
 		color: var(--mute);
-		padding-bottom: 0.15em;
-		border-bottom: 1px solid transparent;
 		transition:
-			color 0.15s,
-			border-color 0.15s;
+			color 0.12s,
+			background-color 0.12s;
+	}
+	.planes button + button {
+		border-left: 1px solid var(--rule);
 	}
 	.planes button:hover {
 		color: var(--ink);
 	}
 	.planes button[aria-pressed='true'] {
-		color: var(--acc);
-		border-bottom-color: currentColor;
+		background: var(--acc);
+		color: #fff;
+	}
+	kbd {
+		display: inline-grid;
+		place-items: center;
+		min-width: 1.3em;
+		height: 1.3em;
+		font: inherit;
+		font-size: 0.8em;
+		letter-spacing: 0;
+		border: 1px solid currentColor;
+		opacity: 0.55;
 	}
 
 	.hr {
 		justify-self: end;
-		display: inline-flex;
-		align-items: baseline;
-	}
-	.unit {
-		margin: 0 0 0 0.5em;
 	}
 	.num {
 		color: var(--ink);
 	}
+	.unit {
+		color: var(--mute);
+	}
 	/* live dot, blinks on each beat */
 	.dot {
-		width: 0.55em;
-		height: 0.55em;
-		margin-right: 0.6em;
+		width: 0.5em;
+		height: 0.5em;
 		border-radius: 50%;
 		background: var(--acc);
-		align-self: center;
+	}
+	.hr:hover {
+		border-color: var(--ink);
+	}
+	.hr[aria-pressed='false'] .dot,
+	.hr[aria-pressed='false'] .num {
+		background-color: transparent;
+		color: var(--mute);
 	}
 	.hr[aria-pressed='false'] .dot {
 		background: var(--mute);
-	}
-	.hr[aria-pressed='false'] .num {
-		color: var(--mute);
 	}
 	.dot.beat {
 		animation: thump 0.4s ease-out;
@@ -1244,15 +1293,12 @@
 	.short {
 		display: none;
 	}
-	/* narrow name block: short labels, no grey keys */
+	/* narrow name block: short labels, no key chips */
 	.compact .long,
-	.compact .k {
+	.compact kbd {
 		display: none;
 	}
 	.compact .short {
-		display: inline;
-	}
-	.compact .unit {
 		display: inline;
 	}
 

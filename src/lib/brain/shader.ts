@@ -148,9 +148,15 @@ uniform vec3 uInk, uPaper;
 uniform vec2 uRes;
 uniform float uLens, uGapLevel, uNameOpacity, uFringe, uDpr, uCell, uPull, uGlyphN, uNameWake;
 uniform vec2 uBoot; // x: how far the ascii brain has typed in, y: how much of it is still ascii
+uniform float uNameIn; // 0..1, the name bleeding in on first load
 out vec4 o;
 
 float hash(vec2 c) { return fract(sin(dot(c, vec2(12.9898, 78.233))) * 43758.5453); }
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3. - 2. * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
 
 // one ascii cell: glyph picked by the brain's shading under it, keeping the cell's overall tone
 vec3 glyph(vec2 pc, vec4 bc) {
@@ -175,7 +181,8 @@ void main() {
     vec2 cc = (cell + .5) * uCell;
     vec4 bc = texture(uBrain, cc * uDpr / uRes);
     vec2 mid = uRes / uDpr * .5;
-    float order = mix(hash(cell), length(cc - mid) / length(mid), .65);
+    // grows out from the center; a little jitter keeps the front from being a perfect circle
+    float order = length(cc - mid) / length(mid) * .92 + hash(cell) * .08;
     if (order >= 1. - uBoot.y) {
       if (order < uBoot.x && bc.a > .5) {
         o = vec4(glyph(css, bc), 1.);
@@ -233,6 +240,14 @@ void main() {
       wsum += w;
     }
     a = acc / wsum;
+  }
+  // first load: the name bleeds in like ink soaking into paper, from the middle out, with a ragged edge
+  if (uNameIn < 1.) {
+    vec2 mid = uRes / uDpr * .5;
+    float r = length(css - mid) / length(mid);
+    float n = vnoise(css / 70.) * .65 + vnoise(css / 16.) * .35;
+    float front = uNameIn * 1.45 - .25;
+    a *= 1. - smoothstep(front - .05, front, r * .8 + n * .35);
   }
   // thin empty gap that hugs the outline, dips included
   float gp = texture(uGapField, uv).r;
