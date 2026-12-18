@@ -146,3 +146,9 @@ export function keptFraction(pts: Float32Array, plane: ReturnType<typeof cutPlan
 		if (pts[i] * a + pts[i + 1] * b + pts[i + 2] * c <= plane.d) kept++;
 	return kept / Math.max(1, pts.length / 3);
 }
+
+// a plane with any normal, positioned by k the same way the mode planes are (used mid-morph)
+export function planeFromNormal(n: Vec3, half: Vec3, k: number) {
+	const ext = Math.abs(n[0]) * half[0] + Math.abs(n[1]) * half[1] + Math.abs(n[2]) * half[2];
+	return { n, ext, d: ext * (1 - 2 * k) };
+}

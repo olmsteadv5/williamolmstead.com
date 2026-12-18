@@ -93,6 +93,7 @@ ${march}
 uniform vec3 uPulseFrom;
 uniform float uBeat, uDark;
 uniform vec4 uProbe; // xyz: where you clicked, w: ring phase or -1
+uniform float uSettle, uSeed; // cut face: 0 = dots scattered while slicing, 1 = settled
 uniform vec4 uCursor; // xy: resting cursor in this buffer's px, z: field strength 0..1, w: field radius px
 out vec4 o;
 
@@ -125,7 +126,7 @@ void main() {
   }
 
   // a resting cursor holds a little force field: the heartbeat slows and bends around it,
-  // the dots under it stay calm, and a faint rim marks its edge
+  // and the dots under it stay calm
   float shield = 1.;
   float bend = 0.;
   if (uCursor.z > 0. && kind == 1) {
@@ -133,7 +134,6 @@ void main() {
     float R = uCursor.w;
     bend = exp(-d * d / (R * R)) * uCursor.z;
     shield = 1. - .9 * uCursor.z * exp(-d * d / (R * R * .3));
-    lum += .25 * uCursor.z * exp(-pow((d - R) / (R * .1), 2.));
   }
 
   // heartbeat ring from behind the brain, washing over the outer surface only, never the cut face.
@@ -149,8 +149,14 @@ void main() {
   }
 
   float dens = uDark > .5 ? .06 + .88 * lum : 1. - .86 * lum;
+  float th = bay(ivec2(gl_FragCoord.xy));
+  // while slicing, the fresh cut face is loose random dots that fall into the ordered pattern once you stop
+  if (kind == 2 && uSettle < 1.) {
+    float rnd = fract(sin(dot(gl_FragCoord.xy + uSeed, vec2(12.9898, 78.233))) * 43758.5453);
+    th = mix(rnd, th, uSettle * uSettle);
+  }
   // r: dithered ink bit, g: raw ink density for the ascii wake, a: hit
-  o = vec4(dens > bay(ivec2(gl_FragCoord.xy)) ? 1. : 0., clamp(dens, 0., 1.), 0., 1.);
+  o = vec4(dens > th ? 1. : 0., clamp(dens, 0., 1.), 0., 1.);
 }`;
 
 // full-res pass: crisp brain dots on top, smooth lensed name behind
@@ -162,6 +168,7 @@ uniform vec2 uRes;
 uniform float uLens, uGapLevel, uNameOpacity, uFringe, uDpr, uCell, uPull, uGlyphN, uNameWake;
 uniform vec2 uBoot; // x: how far the ascii brain has typed in, y: how much of it is still ascii
 uniform float uNameIn; // 0..1, the name bleeding in on first load
+uniform vec3 uMouse; // cursor over the name, css px, and how strongly the letters lean toward it
 uniform vec4 uImpact; // where the cursor hit the brain (css px), ring phase 0..1 or -1, strength
 out vec4 o;
 
@@ -261,6 +268,11 @@ void main() {
   vec2 dir = length(g) > 1e-6 ? normalize(g) : vec2(0);
   // pull samples from toward the brain, so letters bulge outward near the edge
   vec2 off = uLens * dir * smoothstep(0., .5, M) * (1. - M);
+  // letters under the cursor swell toward it, like a soft magnifier
+  if (uMouse.z > 0.) {
+    vec2 dm = uMouse.xy - css;
+    off += dm * uDpr * uMouse.z * .2 * exp(-dot(dm, dm) / (85. * 85.));
+  }
   // the hover trail drags the letters a little too, and a dent shoves them back
   off -= (wk.gb * 2. - 1.) * wk.r * uNameWake;
   off -= dent * uDpr * 1.4;

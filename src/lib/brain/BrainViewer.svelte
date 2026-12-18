@@ -10,6 +10,7 @@
 		wakeFragment
 	} from './shader';
 	import {
+		planeFromNormal,
 		camera,
 		clamp,
 		cutPlane,
@@ -52,6 +53,11 @@
 	const FIELD_IDLE_MS = 300; // cursor resting this long on the brain's shell raises its force field
 	const FIELD_RADIUS = 46; // css px
 	const FIELD_EASE_MS = 260;
+	const MORPH_MS = 480; // switching planes rotates the cut over instead of jumping
+	const SETTLE_MS = 220; // after slicing stops, loose dots on the cut face fall into the pattern
+	const FLINCH_MS = 420; // ...and the gap around the brain briefly opens and closes
+	const FLINCH = 0.45; // how much the gap opens
+	const LEAN_EASE_MS = 200; // letters swelling toward the cursor
 	const NAME_WAKE = 3; // how far the trail nudges the name, much gentler than the brain
 	const GLIDE_MS = 140; // scroll momentum on the cut: higher glides longer
 	const HASH_DELAY_MS = 400; // wait this long after the view settles before updating the link
@@ -232,6 +238,17 @@
 		let brainKey = '';
 		// the resting cursor's force field, eased in and out
 		let force = 0;
+		// plane morph: the normal last drawn, and the switch in progress
+		let drawnMode: Mode | null = null;
+		let drawnN: [number, number, number] | null = null;
+		let morph: { from: [number, number, number]; t0: number } | null = null;
+		// cut settle and gap flinch, timed from the last change to k
+		let lastK = -1;
+		let cutAt = -1e9;
+		let cutMoving = false;
+		let flinchAt = -1e9;
+		// letters leaning toward the cursor
+		let lean = 0;
 		// adaptive quality: watch frame times while animating, step down if the device struggles
 		let quality = 0;
 		let slowFrames = 0;
@@ -700,7 +717,7 @@
 
 		// lens field and gap outline, only when the silhouette can have changed
 		function updateField(cam: ReturnType<typeof camera>, pl: ReturnType<typeof cutPlane>) {
-			const key = [yaw, pitch, k, mode, brainW, brainH].join();
+			const key = [yaw, pitch, k, ...pl.n, brainW, brainH].join();
 			if (key === maskKey) return;
 			maskKey = key;
 			// nothing below may sample a texture it's also drawing into
@@ -732,7 +749,35 @@
 
 		function draw(beat: number, now: number) {
 			const cam = camera(yaw, pitch);
-			const pl = cutPlane(mode, cam, vol.half, k);
+			let pl = cutPlane(mode, cam, vol.half, k);
+			// a plane switch rotates the normal over from the old plane
+			if (mode !== drawnMode) {
+				if (drawnN && drawnMode && !reduced) morph = { from: drawnN, t0: now };
+				drawnMode = mode;
+			}
+			if (morph) {
+				const t = clamp((now - morph.t0) / MORPH_MS, 0, 1);
+				const e = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+				const m = [0, 1, 2].map((i) => morph!.from[i] + (pl.n[i] - morph!.from[i]) * e);
+				const len = Math.hypot(...m) || 1;
+				if (t < 1) pl = planeFromNormal([m[0] / len, m[1] / len, m[2] / len], vol.half, k);
+				else morph = null;
+			}
+			drawnN = [pl.n[0], pl.n[1], pl.n[2]];
+			// slicing: remember when k last moved
+			if (k !== lastK) {
+				if (lastK >= 0) {
+					cutAt = now;
+					cutMoving = true;
+				}
+				lastK = k;
+			} else if (cutMoving && now - cutAt > 70) {
+				cutMoving = false;
+				if (!reduced) flinchAt = now;
+			}
+			const settle = reduced ? 1 : clamp((now - cutAt) / SETTLE_MS, 0, 1);
+			const ft = (now - flinchAt) / FLINCH_MS;
+			const flinch = ft >= 0 && ft < 1 ? Math.sin(Math.PI * Math.min(1, ft * 2.2)) * (1 - ft) : 0;
 			const probePh = probe ? (now - probe.t0) / PROBE_MS : -1;
 			if (probePh > 1) probe = null;
 			const ink = hex(cssVar('--ink'));
@@ -741,7 +786,19 @@
 			// brain, dithered, into its low-res target. skipped when only the wake moved
 			const dark = theme.current === 'dark' ? 1 : 0;
 			const fieldKey = force > 0.001 && hover.b ? [force.toFixed(3), ...hover.b] : 0;
-			const bk = [yaw, pitch, k, mode, brainW, brainH, beat, dark, probePh, fieldKey].join();
+			const bk = [
+				yaw,
+				pitch,
+				k,
+				...pl.n,
+				brainW,
+				brainH,
+				beat,
+				dark,
+				probePh,
+				fieldKey,
+				settle
+			].join();
 			if (bk !== brainKey) {
 				brainKey = bk;
 				gl!.activeTexture(gl!.TEXTURE4);
@@ -751,6 +808,8 @@
 				setView(main, cam, pl, brainW, brainH);
 				gl!.uniform1f(main.u('uBeat'), beat);
 				gl!.uniform1f(main.u('uDark'), dark);
+				gl!.uniform1f(main.u('uSettle'), settle);
+				gl!.uniform1f(main.u('uSeed'), (now * 0.37) % 97);
 				if (hover.b && force > 0.001)
 					gl!.uniform4f(
 						main.u('uCursor'),
@@ -789,6 +848,9 @@
 			gl!.uniform1f(comp.u('uDpr'), dpr);
 			gl!.uniform2f(comp.u('uBoot'), ...bootNow(now));
 			gl!.uniform1f(comp.u('uNameIn'), booting ? nameIn(now) : 1);
+			gl!.uniform1f(comp.u('uGapLevel'), GAP_LEVEL * (1 - FLINCH * flinch));
+			if (hover.b && lean > 0.001) gl!.uniform3f(comp.u('uMouse'), hover.b[0], hover.b[1], lean);
+			else gl!.uniform3f(comp.u('uMouse'), 0, 0, 0);
 			const iph = impact ? (now - impact.t0) / IMPACT_MS : -1;
 			if (impact && iph <= 1) gl!.uniform4f(comp.u('uImpact'), impact.x, impact.y, iph, impact.s);
 			else {
@@ -907,6 +969,15 @@
 			}
 			if (probe || booting) dirty = true;
 			// cursor resting on the shell raises the field; any movement or leaving drops it
+			// keep drawing while a plane morph, cut settle or gap flinch is playing
+			if (morph || now - cutAt < SETTLE_MS + 20 || now - flinchAt < FLINCH_MS + 20) dirty = true;
+			// letters lean toward a cursor that's over the name rather than the brain
+			const wantLean = !reduced && !!hover.b && !hover.brain && !drag ? 1 : 0;
+			if (Math.abs(wantLean - lean) > 0.001) {
+				lean += (wantLean - lean) * (1 - Math.exp(-dt / LEAN_EASE_MS));
+				if (Math.abs(wantLean - lean) <= 0.001) lean = wantLean;
+				dirty = true;
+			}
 			const wantField =
 				!reduced && !!hover.b && hover.shell && !drag && now - hover.t > FIELD_IDLE_MS ? 1 : 0;
 			if (Math.abs(wantField - force) > 0.001) {
@@ -1071,7 +1142,8 @@
 		t: 0,
 		fresh: false,
 		until: 0,
-		shell: false // over the brain's outer surface
+		shell: false, // over the brain's outer surface
+		brain: false // over any of the brain
 	};
 
 	function onHover(e: PointerEvent) {
@@ -1093,7 +1165,9 @@
 		}
 		hover.b = p;
 		hover.t = now;
-		hover.shell = pickAt?.(e.clientX, e.clientY)?.kind === 1;
+		const hit = pickAt?.(e.clientX, e.clientY);
+		hover.shell = hit?.kind === 1;
+		hover.brain = !!hit;
 		hover.fresh = true;
 		hover.until = now + WAKE_TRAIL_MS * 1.3;
 	}
