@@ -47,7 +47,7 @@
 	const NAME_WAKE = 3; // how far the trail nudges the name, much gentler than the brain
 	const GLIDE_MS = 140; // scroll momentum on the cut: higher glides longer
 	const HASH_DELAY_MS = 400; // wait this long after the view settles before updating the link
-	const DOT = 2; // css px per brain dither dot
+	const BRAIN_DOTS = 260; // dither dots across the name block's width: lower is chunkier, same on every screen and zoom
 	const MAX_DPR = 2;
 	const MASK_DIV = 2; // mask is this many times smaller than the brain buffer
 	const NAME_LINES = ['WILLIAM', 'OLMSTEAD'];
@@ -147,6 +147,7 @@
 		let brainW = 1;
 		let brainH = 1;
 		let dpr = 1;
+		let dot = 2; // css px per dither dot, set on resize from BRAIN_DOTS
 		let maskW = 1;
 		let maskH = 1;
 		let maskKey = '';
@@ -367,7 +368,7 @@
 		const viewScale = () => brainH / (2 * BRAIN_FILL * nameBlock(brainW, brainH).w);
 
 		// warp distances are tuned for a ~700px stage, shrink them on phones
-		const lensScale = () => clamp((nameBlock(brainW, brainH).h * DOT) / 600, 0.45, 1.3);
+		const lensScale = () => clamp((nameBlock(brainW, brainH).h * dot) / 600, 0.45, 1.3);
 
 		// canvas at device res for a smooth name; brain buffer at one texel per dither dot
 		function resize() {
@@ -375,10 +376,13 @@
 			dpr = Math.min(devicePixelRatio || 1, MAX_DPR);
 			canvas.width = Math.max(2, Math.round(r.width * dpr));
 			canvas.height = Math.max(2, Math.round(r.height * dpr));
-			brainW = Math.max(2, Math.round(r.width / DOT));
-			brainH = Math.max(2, Math.round(r.height / DOT));
+			// whole device pixels per dot keeps every dot the same size
+			const cb = nameBlock(r.width, r.height);
+			dot = Math.max(2, Math.round((cb.w * dpr) / BRAIN_DOTS)) / dpr;
+			brainW = Math.max(2, Math.round(r.width / dot));
+			brainH = Math.max(2, Math.round(r.height / dot));
 			const nb = nameBlock(brainW, brainH);
-			block = { x: nb.x * DOT, y: nb.y * DOT, w: nb.w * DOT, h: nb.h * DOT };
+			block = { x: nb.x * dot, y: nb.y * dot, w: nb.w * dot, h: nb.h * dot };
 			maskW = Math.max(1, Math.round(brainW / MASK_DIV));
 			maskH = Math.max(1, Math.round(brainH / MASK_DIV));
 			gl!.activeTexture(gl!.TEXTURE4);
@@ -505,8 +509,8 @@
 			setView(mask, cam, pl, maskW, maskH);
 			gl!.bindFramebuffer(gl!.FRAMEBUFFER, field[0].fbo);
 			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
-			// sigma in mask pixels: css -> brain (/DOT) -> mask (/MASK_DIV)
-			const sigma = Math.max(0.5, (LENS_RADIUS * lensScale()) / DOT / MASK_DIV);
+			// sigma in mask pixels: css -> brain (/dot) -> mask (/MASK_DIV)
+			const sigma = Math.max(0.5, (LENS_RADIUS * lensScale()) / dot / MASK_DIV);
 			blur2(field[0].tex, field[1], field[0], maskW, maskH, sigma, [1, 0, 0, 0]);
 
 			// the brain target's alpha is the exact outline; blur it just enough to make a smooth band
@@ -516,7 +520,7 @@
 				field[3],
 				brainW,
 				brainH,
-				GAP_PX / GAP_SIGMAS / DOT,
+				GAP_PX / GAP_SIGMAS / dot,
 				[0, 0, 0, 1]
 			);
 			gl!.bindFramebuffer(gl!.FRAMEBUFFER, null);
@@ -909,6 +913,7 @@
 		{#if !status && block.w}
 			<div
 				class="info"
+				class:compact={block.w < 700}
 				style:left="{block.x}px"
 				style:top="{block.y + block.h}px"
 				style:width="{block.w}px"
@@ -1095,16 +1100,15 @@
 	.short {
 		display: none;
 	}
-	@media (max-width: 600px) {
-		.info {
-			font-size: 11px;
-		}
-		.long {
-			display: none;
-		}
-		.short {
-			display: inline;
-		}
+	/* narrow name block: smaller text, short labels */
+	.compact {
+		font-size: 11px;
+	}
+	.compact .long {
+		display: none;
+	}
+	.compact .short {
+		display: inline;
 	}
 
 	/* theme toggle, up in the corner, outside the name's frame */
