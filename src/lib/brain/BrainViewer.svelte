@@ -41,7 +41,7 @@
 	const WAKE_REACH = 56; // how wide a path the cursor leaves
 	const WAKE_TRAIL_MS = 1200; // how long the trail takes to settle back to dots
 	const WAKE_PULL = 22; // how far glyphs get dragged along the motion
-	const GLYPH_DOTS = 5; // one trail glyph cell is this many dither dots wide
+	const GLYPH_DOTS = 4; // one trail glyph cell is this many dither dots wide
 	const GLYPHS = ' .:-=+*#%@'; // sparse to dense, picked by the brain's shading
 	const WAKE_DIV = 4; // wake buffer is this many css px per texel
 	const NAME_WAKE = 3; // how far the trail nudges the name, much gentler than the brain
