@@ -55,6 +55,7 @@
 	const FIELD_EASE_MS = 260;
 	const MORPH_MS = 480; // switching planes rotates the cut over instead of jumping
 	const SCATTER_SPEED = 0.0012; // cut speed (k per ms) where the cut face's dots are fully scattered
+	const SETTLE_RELEASE = 0.18; // how fast the scatter fades once slicing slows (lower = lingers longer)
 	const FLINCH_MS = 420; // ...and the gap around the brain briefly opens and closes
 	const FLINCH = 0.45; // how much the gap opens
 	const LEAN_EASE_MS = 200; // letters swelling toward the cursor
@@ -768,7 +769,8 @@
 			const inst = lastK < 0 ? 0 : Math.abs(k - lastK) / Math.max(1, now - lastKAt);
 			lastK = k;
 			lastKAt = now;
-			cutSpeed += (inst - cutSpeed) * 0.3;
+			// picks up speed quickly, lets go a touch slower so the dots take a beat to settle
+			cutSpeed += (inst - cutSpeed) * (inst > cutSpeed ? 0.3 : SETTLE_RELEASE);
 			if (cutSpeed < 1e-6) cutSpeed = 0;
 			if (cutSpeed > SCATTER_SPEED * 0.15) cutMoving = true;
 			else if (cutMoving && cutSpeed < SCATTER_SPEED * 0.03) {
