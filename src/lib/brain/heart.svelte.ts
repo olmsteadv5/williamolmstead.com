@@ -33,10 +33,10 @@ function wander() {
 // heartbeat timing, all in ms at a resting heart rate (it all scales down for a fast heart).
 // tweakable live with ?tune in the address
 export const tune = $state({
-	delay: 0, // the wave starts this long after the beat
-	length: 780, // one wave, from the middle out past the letters
-	peakAt: 351, // the bottom-row dot, tab icon and cut breath fire this long after the beat
-	nudge: 4 // css px the letter edges by the brain give as the wave reaches them
+	delay: 435, // the wave starts this long after the beat
+	length: 560, // one wave, from the middle out past the letters
+	peakAt: 560, // the bottom-row dot, tab icon and cut breath fire this long after the beat
+	nudge: 9 // css px the letter edges by the brain give as the wave reaches them
 });
 let next = 0;
 
