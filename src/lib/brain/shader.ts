@@ -11,6 +11,7 @@ uniform sampler3D uVol;
 uniform vec3 uH, uDims, uR, uU, uF;
 uniform vec2 uRes;
 uniform float uScale, uStep; // uStep > 1 = coarser march on slow devices
+uniform float uSquash; // overscroll: >0 squashes the brain against the limit, <0 stretches it
 uniform vec4 uPl;
 
 float G(vec3 p) { return texture(uVol, p / (2. * uH) + .5).g; }
@@ -20,6 +21,8 @@ bool K(vec3 p) { return dot(p, uPl.xyz) <= uPl.w; }
 int march(out vec3 hp) {
   vec2 uv = gl_FragCoord.xy / uRes * 2. - 1.;
   uv.x *= uRes.x / uRes.y;
+  uv.y *= 1. + uSquash;
+  uv.x *= 1. - uSquash * .5;
   vec3 ro = -uF * 2. + uR * uv.x * uScale + uU * uv.y * uScale, rd = uF;
   vec3 iv = 1. / rd, a0 = (-uH - ro) * iv, a1 = (uH - ro) * iv, mn = min(a0, a1), mx = max(a0, a1);
   float tn = max(max(mn.x, mn.y), mn.z), tf = min(min(mx.x, mx.y), mx.z);
@@ -93,7 +96,8 @@ ${march}
 uniform vec3 uPulseFrom; // the brain's middle; the beat spreads out from it across the screen
 uniform float uBeat, uDark;
 uniform vec4 uProbe; // xyz: where you clicked, w: ring phase or -1
-uniform float uSettle, uSeed; // cut face: 0 = dots scattered while slicing, 1 = settled
+uniform float uSettle, uSeed;
+uniform vec2 uDrift; // x: seed that ticks over every so often, y: share of dots that re-roll each tick // cut face: 0 = dots scattered while slicing, 1 = settled
 uniform vec4 uCursor; // xy: resting cursor in this buffer's px, z: field strength 0..1, w: field radius px
 out vec4 o;
 
@@ -162,6 +166,9 @@ void main() {
     float rnd = fract(sin(dot(gl_FragCoord.xy + uSeed, vec2(12.9898, 78.233))) * 43758.5453);
     th = mix(rnd, th, uSettle * uSettle);
   }
+  // a few dots keep quietly re-rolling, so a settled brain never looks frozen
+  if (uDrift.y > 0. && fract(sin(dot(gl_FragCoord.xy, vec2(39.3468, 11.1353)) + uDrift.x * 7.13) * 43758.5453) < uDrift.y)
+    th = fract(sin(dot(gl_FragCoord.xy + uDrift.x, vec2(26.651, 91.237))) * 24634.6345);
   // r: dithered ink bit, g: raw ink density for the ascii wake, a: hit
   o = vec4(dens > th ? 1. : 0., clamp(dens, 0., 1.), 0., 1.);
 }`;
@@ -170,13 +177,23 @@ void main() {
 export const compositeFragment = `#version 300 es
 precision highp float;
 uniform sampler2D uBrain, uField, uName, uGapField, uWake, uGlyphs;
-uniform vec3 uInk, uPaper;
-uniform vec2 uRes;
+uniform vec3 uInk, uPaper, uAcc;
+uniform vec2 uRes, uBrainRes;
 uniform float uLens, uGapLevel, uNameOpacity, uFringe, uDpr, uCell, uPull, uGlyphN, uNameWake;
 uniform vec2 uBoot; // x: how far the ascii brain has typed in, y: how much of it is still ascii
 uniform float uNameIn; // 0..1, the name bleeding in on first load
 uniform vec3 uMouse; // cursor over the name, css px, and how strongly the letters lean toward it
 uniform vec4 uImpact; // where the cursor hit the brain (css px), ring phase 0..1 or -1, strength
+uniform vec3 uSpin; // fast drag rotation: screen direction and how much the rim turns to ascii
+// theme flood: x = front (0..~1.3), y = 1 while flooding; the old palette outside the front
+uniform vec2 uFlood;
+uniform vec3 uInkOld, uPaperOld;
+// which theme the brain buffer was drawn in, and which theme each side of the flood is
+uniform float uBufDark, uNewDark, uOldDark;
+// where the cut plane crosses the name: camera axes, view scale, plane, on/off
+uniform vec3 uCR, uCU;
+uniform vec4 uCPl;
+uniform float uCScale, uCutLine;
 out vec4 o;
 
 float hash(vec2 c) { return fract(sin(dot(c, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -185,26 +202,66 @@ float vnoise(vec2 p) {
   f = f * f * (3. - 2. * f);
   return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
 }
+float bay(ivec2 p) {
+  int x = p.x & 7, y = p.y & 7, a = x ^ y;
+  int v = ((a & 1) << 5) | ((y & 1) << 4) | ((a & 2) << 2) | ((y & 2) << 1) | ((a & 4) >> 1) | ((y & 4) >> 2);
+  return (float(v) + .5) / 64.;
+}
 
-// one ascii cell: glyph picked by the brain's shading under it, keeping the cell's overall tone
-vec3 glyph(vec2 pc, vec4 bc) {
-  float d = bc.g;
+// this pixel's palette, and whether the brain buffer's dots need reading the other way round
+vec3 INK, PAPER;
+bool FLIP;
+
+// one ascii cell: glyph picked by the shading under it (d = ink density), keeping the cell's overall tone
+vec3 glyphD(vec2 pc, float d) {
   bool inv = d > .5;
   // lean toward heavier glyphs so they actually read
   float t = clamp((inv ? (1. - d) * 2. : d * 2.) * 1.5 + .3, 0., 1.);
   float gi = min(floor(t * uGlyphN), uGlyphN - 1.);
   vec2 f = fract(pc / uCell);
   float cov = texture(uGlyphs, vec2((gi + f.x) / uGlyphN, 1. - f.y)).a;
-  return inv ? mix(uInk, uPaper, cov) : mix(uPaper, uInk, cov);
+  return inv ? mix(INK, PAPER, cov) : mix(PAPER, INK, cov);
 }
+vec3 glyph(vec2 pc, vec4 bc) { return glyphD(pc, FLIP ? 1. - bc.g : bc.g); }
 
 void main() {
   vec2 uv = gl_FragCoord.xy / uRes;
   vec2 css = gl_FragCoord.xy / uDpr;
   bool hide = false;
 
+  // theme flood: the new palette spreads out from the brain with a ragged edge; the edge itself is ascii
+  INK = uInk;
+  PAPER = uPaper;
+  bool fresh = true;
+  float floodBand = -1.;
+  if (uFlood.y > 0.) {
+    vec2 mid = uRes / uDpr * .5;
+    float r = length(css - mid) / length(mid) + (vnoise(css / 60.) - .5) * .22;
+    fresh = r < uFlood.x;
+    floodBand = uFlood.x - r;
+    if (!fresh) {
+      INK = uInkOld;
+      PAPER = uPaperOld;
+    }
+  }
+  FLIP = (fresh ? uNewDark : uOldDark) != uBufDark;
+  if (floodBand >= 0. && floodBand < .085) {
+    vec2 cell = floor(css / uCell);
+    vec2 cc = (cell + .5) * uCell;
+    vec4 bc = texture(uBrain, cc * uDpr / uRes);
+    float d;
+    if (bc.a > .5) d = FLIP ? 1. - bc.g : bc.g;
+    else {
+      vec2 q = cc * uDpr / uRes;
+      d = texture(uName, vec2(q.x, 1. - q.y)).a > .5 ? .85 : .12;
+    }
+    o = vec4(glyphD(css, d), 1.);
+    return;
+  }
+
   // the cursor landing on the brain dents it: dots pulled in toward the spot, a ripple running out
   vec2 dent = vec2(0.);
+  float pool = 0.;
   if (uImpact.z >= 0.) {
     vec2 dv = css - uImpact.xy;
     float d = length(dv);
@@ -213,6 +270,8 @@ void main() {
     float amp = uImpact.w * (1. - ph) * (1. - ph) *
       (7. * exp(-d * d / (R * R)) + 4. * exp(-pow((d - ph * 130.) / 14., 2.)));
     if (d > .01) dent = dv / d * amp;
+    // a little ink pools in the middle of the dent and drains away
+    pool = .3 * uImpact.w * (1. - ph) * (1. - ph) * exp(-d * d / 160.);
   }
 
   // boot: the brain types in as ascii from the center out, then each cell resolves into dither
@@ -233,13 +292,30 @@ void main() {
     }
   }
 
+  float Mf = texture(uField, uv).r;
+
+  // fast spins: the brain's rim breaks into ascii, smeared the way it's turning, and snaps back as it slows
+  if (uSpin.z > .02 && !hide) {
+    float rim = smoothstep(.5, .58, Mf) * (1. - smoothstep(.68, .86, Mf));
+    if (rim > 0.) {
+      vec2 pc = css - uSpin.xy * rim * uSpin.z * 14.;
+      vec2 cell = floor(pc / uCell);
+      if (rim * uSpin.z > .12 + .6 * hash(cell)) {
+        vec4 bc = texture(uBrain, (cell + .5) * uCell * uDpr / uRes);
+        if (bc.a > .5) {
+          o = vec4(glyph(pc, bc), 1.);
+          return;
+        }
+      }
+    }
+  }
+
   // ascii wake: where the cursor passed, brain cells turn into glyphs dragged along its path
   vec4 wk = texture(uWake, uv);
   float w = wk.r;
   if (w > .02 && !hide) {
     vec2 vel = wk.gb * 2. - 1.;
     // near the outline the trail slides along the edge and gets pressed in a little, instead of cutting across
-    float Mf = texture(uField, uv).r;
     vec2 fe = 1.5 / vec2(textureSize(uField, 0));
     vec2 fg = vec2(
       texture(uField, uv + vec2(fe.x, 0)).r - texture(uField, uv - vec2(fe.x, 0)).r,
@@ -264,10 +340,18 @@ void main() {
     }
   }
 
-  vec4 b = texture(uBrain, (gl_FragCoord.xy + dent * uDpr) / uRes);
-  if (b.a > .5 && !hide) { o = vec4(mix(uPaper, uInk, b.r), 1.); return; }
+  vec2 bq = (gl_FragCoord.xy + dent * uDpr) / uRes;
+  vec4 b = texture(uBrain, bq);
+  if (b.a > .5 && !hide) {
+    float bit = b.r;
+    // pooled ink: re-dither this dot with a little extra ink (in the buffer's own terms, flipped below)
+    if (pool > .002) bit = b.g + (FLIP ? -pool : pool) > bay(ivec2(floor(bq * uBrainRes))) ? 1. : 0.;
+    if (FLIP) bit = 1. - bit;
+    o = vec4(mix(PAPER, INK, bit), 1.);
+    return;
+  }
 
-  float M = texture(uField, uv).r;
+  float M = Mf;
   vec2 e = 1.5 / vec2(textureSize(uField, 0));
   vec2 g = vec2(
     texture(uField, uv + vec2(e.x, 0)).r - texture(uField, uv - vec2(e.x, 0)).r,
@@ -312,7 +396,21 @@ void main() {
   // thin empty gap that hugs the outline, dips included
   float gp = texture(uGapField, uv).r;
   a *= (1. - smoothstep(uGapLevel * .7, uGapLevel, gp)) * uNameOpacity;
-  o = vec4(mix(uPaper, uInk, a), 1.);
+  o = vec4(mix(PAPER, INK, a), 1.);
+
+  // where the cut plane slices through the name, a hairline of accent across the letters
+  if (uCutLine > 0.) {
+    float aspect = uRes.x / uRes.y;
+    float ux = (uv.x * 2. - 1.) * aspect, uy = uv.y * 2. - 1.;
+    vec3 p = (uCR * ux + uCU * uy) * uCScale;
+    float gr = length(vec2(dot(uCR, uCPl.xyz), dot(uCU, uCPl.xyz)));
+    // a plane facing the screen has no line to draw
+    if (gr > .15) {
+      float px = abs(dot(p, uCPl.xyz) - uCPl.w) / (uCScale * gr * 2. / uRes.y);
+      float line = (1. - smoothstep(.6 * uDpr, 1.4 * uDpr, px)) * a.g * uCutLine;
+      o.rgb = mix(o.rgb, uAcc, line);
+    }
+  }
 }`;
 
 // cursor wake: r = strength, gb = motion direction. decays each frame, stamped along the cursor's path

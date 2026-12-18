@@ -59,6 +59,25 @@
 	const FLINCH_MS = 420; // ...and the gap around the brain briefly opens and closes
 	const FLINCH = 0.45; // how much the gap opens
 	const LEAN_EASE_MS = 200; // letters swelling toward the cursor
+	const BREATH_K = 0.006; // the cut nudges this deep (about half a slice) on each heartbeat
+	const DRIFT_TICK_MS = 180; // every tick a few dots re-roll, so a still brain never looks frozen
+	const DRIFT_SHARE = 0.015; // ...this share of them
+	const HOLD_MS = 300; // press and hold on the brain this long and it starts scanning through
+	const SCAN_SPEED = 0.00035; // cut depth per ms while scanning
+	const SCAN_RETURN_MS = 650; // letting go springs the cut back
+	const NAME_CUT_LINE = true; // a hairline of accent where the cut plane crosses the name (easy to turn off)
+	const SPIN_FULL = 1.6; // drag speed (px per ms) where the rim is fully ascii
+	const SPIN_DECAY_MS = 160;
+	const OVER_MAX = 0.08; // how far past the cut's ends you can push, in cut depth
+	const SQUASH = 1.6; // overscroll to squash
+	const OVER_HZ = 4.2; // overscroll spring
+	const OVER_DAMP = 0.42;
+	const FLOOD_MS = 900; // theme switch spreading out from the brain // theme switch spreading out from the brain
+	// mirrors layout.css, so the flood can paint the new theme before the page flips
+	const PALETTE = {
+		light: { ink: '#141414', paper: '#f3f1ec' },
+		dark: { ink: '#e9e7e1', paper: '#0e0f12' }
+	};
 	const NAME_WAKE = 3; // how far the trail nudges the name, much gentler than the brain
 	const GLIDE_MS = 140; // scroll momentum on the cut: higher glides longer
 	const HASH_DELAY_MS = 400; // wait this long after the view settles before updating the link
@@ -130,6 +149,24 @@
 	let rotated = false;
 	let probe: { p: Vec3; t0: number } | null = null;
 	let kVel = 0; // cut speed from scrolling, in k per ms
+	// press-and-hold scanning, and the spring back when you let go
+	let hold: { t0: number; x: number; y: number; k0: number; active: boolean; dir: number } | null =
+		null;
+	let scanBack: { from: number; to: number; t0: number } | null = null;
+	// fast-spin rim: screen direction of the drag and how strong it is
+	const spin = { x: 0, y: 0, a: 0, lastX: 0, lastY: 0, lastT: 0 };
+	// overscroll past the cut's ends, on a spring
+	let over = 0;
+	let overVel = 0;
+	// theme flood in progress
+	let flood: {
+		t0: number;
+		inkOld: string;
+		paperOld: string;
+		oldDark: boolean;
+		newDark: boolean;
+		flipped: boolean;
+	} | null = null;
 	const cursor = { nx: 0, ny: 0, inside: false };
 	// copy-link: set up in onMount, flashes the left chip when done
 	let copyLink: (() => void) | null = null;
@@ -238,6 +275,8 @@
 		let brainKey = '';
 		// the resting cursor's force field, eased in and out
 		let force = 0;
+		// which theme the brain buffer was last drawn in
+		let bufDark = 0;
 		// plane morph: the normal last drawn, and the switch in progress
 		let drawnMode: Mode | null = null;
 		let drawnN: [number, number, number] | null = null;
@@ -687,6 +726,7 @@
 			gl!.uniform1f(pr.u('uScale'), viewScale());
 			gl!.uniform4f(pr.u('uPl'), pl.n[0], pl.n[1], pl.n[2], pl.d);
 			gl!.uniform1f(pr.u('uStep'), QUALITY[quality].step);
+			gl!.uniform1f(pr.u('uSquash'), over * SQUASH);
 		}
 
 		// separable blur of src into dst via tmp; chan picks which channel of src to read
@@ -718,7 +758,7 @@
 
 		// lens field and gap outline, only when the silhouette can have changed
 		function updateField(cam: ReturnType<typeof camera>, pl: ReturnType<typeof cutPlane>) {
-			const key = [yaw, pitch, k, ...pl.n, brainW, brainH].join();
+			const key = [yaw, pitch, ...pl.n, pl.d, brainW, brainH, over.toFixed(4)].join();
 			if (key === maskKey) return;
 			maskKey = key;
 			// nothing below may sample a texture it's also drawing into
@@ -750,7 +790,11 @@
 
 		function draw(beat: number, now: number) {
 			const cam = camera(yaw, pitch);
-			let pl = cutPlane(mode, cam, vol.half, k);
+			// the cut breathes half a slice deeper on each heartbeat
+			const breath =
+				!booting && !reduced && k > 0.01 && k < 0.99 ? BREATH_K * beatEnvelope(now) : 0;
+			const kd = clamp(k + breath, 0, 1);
+			let pl = cutPlane(mode, cam, vol.half, kd);
 			// a plane switch rotates the normal over from the old plane
 			if (mode !== drawnMode) {
 				if (drawnN && drawnMode && !reduced) morph = { from: drawnN, t0: now };
@@ -763,7 +807,7 @@
 				const e = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
 				const m = [0, 1, 2].map((i) => morph!.from[i] + (pl.n[i] - morph!.from[i]) * e);
 				const len = Math.hypot(...m) || 1;
-				if (t < 1) pl = planeFromNormal([m[0] / len, m[1] / len, m[2] / len], vol.half, k);
+				if (t < 1) pl = planeFromNormal([m[0] / len, m[1] / len, m[2] / len], vol.half, kd);
 				else morph = null;
 			}
 			drawnN = [pl.n[0], pl.n[1], pl.n[2]];
@@ -793,10 +837,13 @@
 			// brain, dithered, into its low-res target. skipped when only the wake moved
 			const dark = theme.current === 'dark' ? 1 : 0;
 			const fieldKey = force > 0.001 && hover.b ? [force.toFixed(3), ...hover.b] : 0;
+			const driftSeed = !reduced && !booting ? Math.floor(now / DRIFT_TICK_MS) : 0;
 			const bk = [
 				yaw,
 				pitch,
-				k,
+				kd,
+				driftSeed,
+				over.toFixed(4),
 				...pl.n,
 				brainW,
 				brainH,
@@ -818,6 +865,8 @@
 				gl!.uniform1f(main.u('uSettle'), settle);
 				// the scatter only reshuffles as the cut moves, so a slowing cut calms instead of flickering
 				gl!.uniform1f(main.u('uSeed'), Math.floor((k + morphT) * 900) % 97);
+				gl!.uniform2f(main.u('uDrift'), driftSeed % 997, driftSeed ? DRIFT_SHARE : 0);
+				bufDark = dark;
 				if (hover.b && force > 0.001)
 					gl!.uniform4f(
 						main.u('uCursor'),
@@ -831,7 +880,8 @@
 				if (probe && probePh <= 1) gl!.uniform4f(main.u('uProbe'), ...probe.p, probePh);
 				else gl!.uniform4f(main.u('uProbe'), 0, 0, 0, -1);
 				gl!.drawArrays(gl!.TRIANGLES, 0, 3);
-				updateField(cam, pl);
+				// the lens ignores the breathing nudge, no need to rebuild it every beat
+				updateField(cam, breath ? planeFromNormal(pl.n, vol.half, k) : pl);
 			}
 
 			const wakeLive = now < hover.until || !!brush.p;
@@ -853,6 +903,39 @@
 			gl!.bindTexture(gl!.TEXTURE_2D, glyphTex);
 			gl!.useProgram(comp.p);
 			gl!.uniform1f(comp.u('uDpr'), dpr);
+			gl!.uniform2f(comp.u('uBrainRes'), brainW, brainH);
+			gl!.uniform3f(comp.u('uSpin'), spin.x, spin.y, reduced ? 0 : spin.a);
+			// where the cut crosses the name
+			gl!.uniform3fv(comp.u('uCR'), cam.r);
+			gl!.uniform3fv(comp.u('uCU'), cam.u);
+			gl!.uniform1f(comp.u('uCScale'), viewScale());
+			gl!.uniform4f(comp.u('uCPl'), pl.n[0], pl.n[1], pl.n[2], pl.d);
+			gl!.uniform1f(comp.u('uCutLine'), NAME_CUT_LINE && !booting && k > 0.01 && k < 0.99 ? 1 : 0);
+			gl!.uniform3fv(comp.u('uAcc'), hex(cssVar('--acc')));
+			// theme flood: new palette inside the front, old outside
+			if (flood) {
+				const ft = clamp((now - flood.t0) / FLOOD_MS, 0, 1);
+				const fe = ft < 0.5 ? 2 * ft * ft : 1 - (-2 * ft + 2) ** 2 / 2;
+				const np = PALETTE[flood.newDark ? 'dark' : 'light'];
+				gl!.uniform3fv(comp.u('uInk'), hex(np.ink));
+				gl!.uniform3fv(comp.u('uPaper'), hex(np.paper));
+				gl!.uniform3fv(comp.u('uInkOld'), hex(flood.inkOld));
+				gl!.uniform3fv(comp.u('uPaperOld'), hex(flood.paperOld));
+				gl!.uniform2f(comp.u('uFlood'), fe * 1.4 - 0.05, 1);
+				gl!.uniform1f(comp.u('uNewDark'), flood.newDark ? 1 : 0);
+				gl!.uniform1f(comp.u('uOldDark'), flood.oldDark ? 1 : 0);
+				// the page itself flips when the wave is about halfway out, around when it reaches the bottom row
+				if (!flood.flipped && ft > 0.55) {
+					flood.flipped = true;
+					toggleTheme();
+				}
+				if (ft >= 1) flood = null;
+			} else {
+				gl!.uniform2f(comp.u('uFlood'), 0, 0);
+				gl!.uniform1f(comp.u('uNewDark'), bufDark);
+				gl!.uniform1f(comp.u('uOldDark'), bufDark);
+			}
+			gl!.uniform1f(comp.u('uBufDark'), bufDark);
 			gl!.uniform2f(comp.u('uBoot'), ...bootNow(now));
 			gl!.uniform1f(comp.u('uNameIn'), booting ? nameIn(now) : 1);
 			gl!.uniform1f(comp.u('uGapLevel'), GAP_LEVEL * (1 - FLINCH * flinch));
@@ -870,12 +953,14 @@
 			const mass = LENS_MIN_MASS + (1 - LENS_MIN_MASS) * keptFraction(tissue, pl);
 			gl!.uniform1f(comp.u('uLens'), (LENS_STRENGTH + kick) * mass * lensScale() * dpr);
 			gl!.uniform2f(comp.u('uRes'), canvas.width, canvas.height);
-			gl!.uniform3fv(comp.u('uInk'), ink);
-			gl!.uniform3fv(comp.u('uPaper'), paper);
+			if (!flood) {
+				gl!.uniform3fv(comp.u('uInk'), ink);
+				gl!.uniform3fv(comp.u('uPaper'), paper);
+			}
 			gl!.drawArrays(gl!.TRIANGLES, 0, 3);
 
 			if (touched && fullAt) {
-				const h = hashFor(pl);
+				const h = hashFor(cutPlane(mode, cam, vol.half, k));
 				if (h !== lastHash && h !== pendingHash) {
 					pendingHash = h;
 					hashAt = now + HASH_DELAY_MS;
@@ -992,10 +1077,58 @@
 				if (Math.abs(wantField - force) <= 0.001) force = wantField;
 				dirty = true;
 			}
+			// a few dots re-roll each drift tick
+			if (
+				!reduced &&
+				!booting &&
+				Math.floor(now / DRIFT_TICK_MS) !== Math.floor((now - dt) / DRIFT_TICK_MS)
+			)
+				dirty = true;
+			// press and hold: after a moment the cut scans through on its own, bouncing off the ends
+			if (hold && !hold.active && now - hold.t0 > HOLD_MS) {
+				hold.active = true;
+				hold.dir = hold.k0 < 0.6 ? 1 : -1;
+				kVel = 0;
+			}
+			if (hold?.active) {
+				let nk = k + hold.dir * SCAN_SPEED * dt;
+				if (nk > 0.97 || nk < 0.02) {
+					hold.dir *= -1;
+					nk = clamp(nk, 0.02, 0.97);
+				}
+				k = nk;
+				touched = true;
+				dirty = true;
+			}
+			if (scanBack) {
+				const t = clamp((now - scanBack.t0) / SCAN_RETURN_MS, 0, 1);
+				k = scanBack.from + (scanBack.to - scanBack.from) * (1 - (1 - t) ** 3);
+				if (t >= 1) scanBack = null;
+				dirty = true;
+			}
+			// the spin rim fades as the drag slows or stops
+			if (spin.a > 0) {
+				spin.a *= Math.exp(-dt / SPIN_DECAY_MS);
+				if (spin.a < 0.01) spin.a = 0;
+				dirty = true;
+			}
+			// overscroll springs back, with a little bounce
+			if (over !== 0 || overVel !== 0) {
+				const w = 2 * Math.PI * OVER_HZ * 0.001;
+				overVel += (-w * w * over - 2 * OVER_DAMP * w * overVel) * dt;
+				over += overVel * dt;
+				if (Math.abs(over) < 1e-4 && Math.abs(overVel) < 1e-6) over = overVel = 0;
+				dirty = true;
+			}
+			if (flood) dirty = true;
 			// scroll momentum
 			if (kVel !== 0) {
 				const nk = clamp(k + kVel * dt, 0, 1);
-				if (nk === 0 || nk === 1) kVel = 0;
+				if (nk === 0 || nk === 1) {
+					// hitting an end with speed bounces off it
+					if (!reduced) overVel += kVel * 0.5;
+					kVel = 0;
+				}
 				k = nk;
 				kVel *= Math.exp(-dt / GLIDE_MS);
 				// end the glide once it's too slow to see, no creeping tail
@@ -1245,16 +1378,28 @@
 
 	function onDown(e: PointerEvent) {
 		if (e.pointerType === 'touch') askTilt();
-		canvas.setPointerCapture(e.pointerId);
+		try {
+			canvas.setPointerCapture(e.pointerId);
+		} catch {
+			// pointer already gone, carry on without capture
+		}
 		pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 		if (pointers.size === 1) {
 			startDrag(e.clientX, e.clientY);
 			dragging = true;
+			spin.lastX = e.clientX;
+			spin.lastY = e.clientY;
+			spin.lastT = performance.now();
+			// held still on the brain, this turns into a scan
+			if (pickAt?.(e.clientX, e.clientY) && !calm())
+				hold = { t0: performance.now(), x: e.clientX, y: e.clientY, k0: k, active: false, dir: 1 };
 		} else {
 			drag = null;
+			hold = null;
 			pinch = { y: avgY(), k };
 		}
 	}
+	const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 	function onMove(e: PointerEvent) {
 		onHover(e);
@@ -1267,6 +1412,12 @@
 			dirty = true;
 			return;
 		}
+		if (hold && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 6) {
+			// moved off a hold: if it was scanning, spring back
+			if (hold.active) scanBack = { from: k, to: hold.k0, t0: performance.now() };
+			hold = null;
+		}
+		if (hold?.active) return;
 		if (!drag) return;
 		const dx = e.clientX - drag.x;
 		const dy = e.clientY - drag.y;
@@ -1279,12 +1430,30 @@
 			baseYaw = drag.yaw - dx * 0.4;
 			basePitch = clamp(drag.pitch + dy * 0.3, -80, 80);
 			dirty = true;
+			// fast spins break the rim into ascii, smeared the way you're dragging
+			const now = performance.now();
+			const t = Math.max(1, now - spin.lastT);
+			const vx = (e.clientX - spin.lastX) / t;
+			const vy = -(e.clientY - spin.lastY) / t;
+			const sp = Math.hypot(vx, vy);
+			if (sp > 0.01) {
+				spin.x = vx / sp;
+				spin.y = vy / sp;
+				spin.a = Math.max(spin.a, clamp(sp / SPIN_FULL, 0, 1));
+			}
+			spin.lastX = e.clientX;
+			spin.lastY = e.clientY;
+			spin.lastT = now;
 		}
 	}
 
 	function onUp(e: PointerEvent) {
+		// letting go of a scan springs the cut back to where it was
+		const scanned = !!hold?.active;
+		if (scanned) scanBack = { from: k, to: hold!.k0, t0: performance.now() };
+		hold = null;
 		// a click without a drag sends a ring out from that spot
-		const still = drag && !drag.moved;
+		const still = drag && !drag.moved && !scanned;
 		if (still && pointers.size === 1 && e.type === 'pointerup') {
 			const hit = pickAt?.(e.clientX, e.clientY);
 			if (hit) {
@@ -1311,9 +1480,35 @@
 		const dk = e.deltaY * unit * 0.0006;
 		touched = true;
 		dirty = true;
+		// pushing past either end squashes the brain against it instead; it springs back
+		if (!calm() && ((k >= 1 && dk > 0) || (k <= 0 && dk < 0))) {
+			over = clamp(over + dk * 0.5 * (1 - Math.abs(over) / OVER_MAX), -OVER_MAX, OVER_MAX);
+			kVel = 0;
+			return;
+		}
 		// glide: same total travel as before, eased out over GLIDE_MS
-		if (matchMedia('(prefers-reduced-motion: reduce)').matches) setCut(k + dk);
+		if (calm()) setCut(k + dk);
 		else kVel += dk / GLIDE_MS;
+	}
+
+	// theme switch: the new theme floods out from the brain with an ascii edge; the page flips halfway
+	function startFlood() {
+		if (flood) return;
+		if (calm()) {
+			toggleTheme();
+			return;
+		}
+		const css = getComputedStyle(document.documentElement);
+		const oldDark = theme.current === 'dark';
+		flood = {
+			t0: performance.now(),
+			inkOld: css.getPropertyValue('--ink').trim(),
+			paperOld: css.getPropertyValue('--paper').trim(),
+			oldDark,
+			newDark: !oldDark,
+			flipped: false
+		};
+		dirty = true;
 	}
 
 	// 1 / 2 / 3 switch planes from anywhere on the page
@@ -1438,7 +1633,7 @@
 		type="button"
 		class="theme"
 		aria-label={theme.current === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-		onclick={toggleTheme}
+		onclick={startFlood}
 	>
 		<svg viewBox="0 0 24 24" aria-hidden="true">
 			<circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="1.6" />
@@ -1469,6 +1664,10 @@
 		display: block;
 		touch-action: none;
 		cursor: grab;
+		/* long-press is a scan, not a copy/save menu */
+		-webkit-touch-callout: none;
+		user-select: none;
+		-webkit-user-select: none;
 	}
 	canvas.dragging {
 		cursor: grabbing;
