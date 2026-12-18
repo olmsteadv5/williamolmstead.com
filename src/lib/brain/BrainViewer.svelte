@@ -41,7 +41,7 @@
 	const WAKE_REACH = 56; // how wide a path the cursor leaves
 	const WAKE_TRAIL_MS = 1200; // how long the trail takes to settle back to dots
 	const WAKE_PULL = 22; // how far glyphs get dragged along the motion
-	const GLYPH_CELL = 15; // size of one glyph cell
+	const GLYPH_DOTS = 5; // one trail glyph cell is this many dither dots wide
 	const GLYPHS = ' .:-=+*#%@'; // sparse to dense, picked by the brain's shading
 	const WAKE_DIV = 4; // wake buffer is this many css px per texel
 	const NAME_WAKE = 3; // how far the trail nudges the name, much gentler than the brain
@@ -265,7 +265,6 @@
 			gl!.uniform1f(comp.u('uFringe'), FRINGE);
 			gl!.uniform1i(comp.u('uWake'), 6);
 			gl!.uniform1i(comp.u('uGlyphs'), 7);
-			gl!.uniform1f(comp.u('uCell'), GLYPH_CELL);
 			gl!.uniform1f(comp.u('uPull'), WAKE_PULL);
 			gl!.uniform1f(comp.u('uGlyphN'), GLYPHS.length);
 			gl!.useProgram(wakeP.p);
@@ -320,7 +319,7 @@
 
 		// one row of glyph cells at device res, sampled by the wake
 		function drawGlyphs() {
-			const px = Math.max(4, Math.round(GLYPH_CELL * dpr));
+			const px = Math.max(4, Math.round(GLYPH_DOTS * dot * dpr));
 			glyphCanvas.width = px * GLYPHS.length;
 			glyphCanvas.height = px;
 			const c = glyphCanvas.getContext('2d')!;
@@ -447,6 +446,8 @@
 			gl!.bindFramebuffer(gl!.FRAMEBUFFER, null);
 			maskKey = '';
 			brainKey = '';
+			gl!.useProgram(comp.p);
+			gl!.uniform1f(comp.u('uCell'), GLYPH_DOTS * dot);
 			drawGlyphs();
 			drawName();
 		}
