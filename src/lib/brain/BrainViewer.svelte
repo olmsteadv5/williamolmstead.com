@@ -91,9 +91,14 @@
 	// view state the render loop reads directly
 	let yaw = 155;
 	let pitch = 18;
+	// yaw/pitch = where you've turned it (base) + a small lean toward the cursor (off)
+	let baseYaw = 155;
+	let basePitch = 18;
+	let offYaw = 0;
+	let offPitch = 0;
 	let k = 0.3;
 	let dirty = true;
-	// once you've turned the brain yourself, it stops drifting and following the cursor
+	// set once you turn the brain yourself; the slice link only carries the angle after that
 	let rotated = false;
 	let probe: { p: Vec3; t0: number } | null = null;
 	let kVel = 0; // cut speed from scrolling, in k per ms
@@ -614,8 +619,8 @@
 			const pos = clamp(Math.round(tx * vol.dims[i]), 0, vol.dims[i]);
 			// the angle only counts once you've turned it yourself; the idle drift would never settle
 			if (!rotated) return `#${mode}-${pos}`;
-			const y = Math.round(((yaw % 360) + 360) % 360);
-			return `#${mode}-${pos}@${y},${Math.round(pitch)}`;
+			const y = Math.round(((baseYaw % 360) + 360) % 360);
+			return `#${mode}-${pos}@${y},${Math.round(basePitch)}`;
 		}
 
 		function applyHash(h: string) {
@@ -623,8 +628,9 @@
 			if (!m) return false;
 			mode = m[1] as Mode;
 			if (m[3] !== undefined) {
-				yaw = +m[3];
-				pitch = clamp(+m[4], -80, 80);
+				baseYaw = yaw = +m[3];
+				basePitch = pitch = clamp(+m[4], -80, 80);
+				offYaw = offPitch = 0;
 				rotated = true;
 			}
 			const pos = +m[2];
@@ -648,19 +654,21 @@
 		function loop(now: number) {
 			const dt = Math.min(64, now - lastLoop);
 			lastLoop = now;
-			// idle: lean toward the cursor, or sway gently when there isn't one
-			if (!rotated && !reduced) {
-				const ty =
-					155 + (cursor.inside ? cursor.nx * FOLLOW_YAW : Math.sin((now - t0) / 4000) * 12);
-				const tp = 18 + (cursor.inside ? cursor.ny * FOLLOW_PITCH : 0);
+			// lean toward the cursor wherever it is on the page, or sway gently without one.
+			// held still mid-drag so the lean doesn't fight your hand
+			if (!reduced && !drag?.moved) {
+				const ty = cursor.inside ? cursor.nx * FOLLOW_YAW : Math.sin((now - t0) / 4000) * 12;
+				const tp = cursor.inside ? cursor.ny * FOLLOW_PITCH : 0;
 				const a = 1 - Math.exp(-dt / FOLLOW_MS);
-				const dy = (ty - yaw) * a;
-				const dp = (tp - pitch) * a;
-				if (Math.abs(dy) + Math.abs(dp) > 1e-3) {
-					yaw += dy;
-					pitch += dp;
-					dirty = true;
-				}
+				offYaw += (ty - offYaw) * a;
+				offPitch += (tp - offPitch) * a;
+			}
+			const ny = baseYaw + offYaw;
+			const np = clamp(basePitch + offPitch, -85, 85);
+			if (Math.abs(ny - yaw) + Math.abs(np - pitch) > 1e-3) {
+				yaw = ny;
+				pitch = np;
+				dirty = true;
 			}
 			if (probe) dirty = true;
 			// scroll momentum
@@ -710,6 +718,8 @@
 				// a shared link lands on its exact slice and angle
 				if (applyHash(location.hash)) lastHash = location.hash;
 				addEventListener('hashchange', onHashChange);
+				addEventListener('pointermove', trackCursor);
+				document.documentElement.addEventListener('pointerleave', cursorGone);
 				pickAt = (cx, cy) => {
 					const r = canvas.getBoundingClientRect();
 					const fx = (cx - r.left) / r.width;
@@ -729,6 +739,8 @@
 		return () => {
 			gone = true;
 			removeEventListener('hashchange', onHashChange);
+			removeEventListener('pointermove', trackCursor);
+			document.documentElement.removeEventListener('pointerleave', cursorGone);
 			pickAt = null;
 			cancelAnimationFrame(raf);
 			ro?.disconnect();
@@ -773,9 +785,6 @@
 	function onHover(e: PointerEvent) {
 		if (e.pointerType === 'touch' || drag || pinch) return;
 		const r = canvas.getBoundingClientRect();
-		cursor.nx = ((e.clientX - r.left) / r.width) * 2 - 1;
-		cursor.ny = 1 - ((e.clientY - r.top) / r.height) * 2;
-		cursor.inside = true;
 		const p: P2 = [e.clientX - r.left, r.height - (e.clientY - r.top)];
 		const now = performance.now();
 		if (hover.b) {
@@ -796,8 +805,19 @@
 		hover.until = now + WAKE_TRAIL_MS * 1.3;
 	}
 
-	function onLeave() {
+	// the lean follows the mouse over the whole page, text and buttons included
+	function trackCursor(e: PointerEvent) {
+		if (e.pointerType === 'touch' || !canvas) return;
+		const r = canvas.getBoundingClientRect();
+		cursor.nx = clamp(((e.clientX - r.left) / r.width) * 2 - 1, -1, 1);
+		cursor.ny = clamp(1 - ((e.clientY - r.top) / r.height) * 2, -1, 1);
+		cursor.inside = true;
+	}
+	function cursorGone() {
 		cursor.inside = false;
+	}
+
+	function onLeave() {
 		hover.a = null;
 		hover.b = null;
 		hover.fresh = false;
@@ -806,7 +826,7 @@
 	const avgY = () => [...pointers.values()].reduce((s, p) => s + p.y, 0) / pointers.size;
 
 	function startDrag(x: number, y: number) {
-		drag = { x, y, yaw, pitch, moved: false };
+		drag = { x, y, yaw: baseYaw, pitch: basePitch, moved: false };
 	}
 
 	function onDown(e: PointerEvent) {
@@ -841,8 +861,8 @@
 			rotated = true;
 		}
 		if (drag.moved) {
-			yaw = drag.yaw - dx * 0.4;
-			pitch = clamp(drag.pitch + dy * 0.3, -80, 80);
+			baseYaw = drag.yaw - dx * 0.4;
+			basePitch = clamp(drag.pitch + dy * 0.3, -80, 80);
 			dirty = true;
 		}
 	}
@@ -893,7 +913,7 @@
 		e.preventDefault();
 		if (s[0]) rotated = true;
 		kVel = 0;
-		yaw += s[0];
+		baseYaw += s[0];
 		setCut(k + s[1]);
 		touched = true;
 		dirty = true;
