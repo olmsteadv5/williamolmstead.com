@@ -39,21 +39,38 @@ export function beat(now = performance.now()) {
 	next = now + 60000 / heart.bpm;
 }
 
+// how long one wave takes. a fast heart gets a quicker wave, so one always finishes before the next beat
+export function ringDuration() {
+	return Math.min(RING_MS, (0.85 * 60000) / heart.bpm);
+}
+
+// everything that answers the heartbeat (letters, cut, dot, tab icon) peaks together,
+// at the moment the wave reaches the brain's edge: halfway through the wave
+export function beatPeakMs() {
+	return ringDuration() * 0.5;
+}
+
 // call every frame; returns ring phase 0..1, or -1 when there's no ring
 export function beatPhase(now: number) {
 	if (!heart.on) return -1;
 	if (!heart.live && now >= next) beat(now);
-	// a fast heart gets a quicker ring, so one wave always finishes before the next beat
-	const ringMs = Math.min(RING_MS, (0.85 * 60000) / heart.bpm);
-	const ph = (now - heart.lastBeat) / ringMs;
+	const ph = (now - heart.lastBeat) / ringDuration();
 	return ph >= 0 && ph <= 1 ? ph : -1;
 }
 
-// one shared beat envelope: quick rise, peaks ~70ms after the beat, gone by ~450ms
+// the shared kick: eases up to the peak (when the wave reaches the edge), then lets go
 export function beatEnvelope(now: number) {
 	const t = now - heart.lastBeat;
-	if (!heart.on || t < 0 || t > 450) return 0;
-	return t < 70 ? t / 70 : Math.exp(-(t - 70) / 110);
+	if (!heart.on || t < 0) return 0;
+	const T = beatPeakMs();
+	const rise = 110;
+	if (t < T - rise) return 0;
+	if (t < T) {
+		const x = (t - (T - rise)) / rise;
+		return x * x * (3 - 2 * x);
+	}
+	const d = Math.exp(-(t - T) / 120);
+	return d < 0.01 ? 0 : d;
 }
 
 // hold the simulated beats until a given time (startup waits for the brain to finish drawing)

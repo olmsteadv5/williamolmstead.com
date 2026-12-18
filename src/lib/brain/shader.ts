@@ -94,10 +94,10 @@ void main() {
 export const fragment = `#version 300 es
 ${march}
 uniform vec3 uPulseFrom; // the brain's middle; the beat spreads out from it across the screen
+uniform float uPulseCut; // 1 when sliced: the beat starts at the cut's rim instead
 uniform float uBeat, uDark;
 uniform vec4 uProbe; // xyz: where you clicked, w: ring phase or -1
-uniform float uSettle, uSeed;
-uniform vec2 uDrift; // x: seed that ticks over every so often, y: share of dots that re-roll each tick // cut face: 0 = dots scattered while slicing, 1 = settled
+uniform float uSettle, uSeed; // cut face: 0 = dots scattered while slicing, 1 = settled
 uniform vec4 uCursor; // xy: resting cursor in this buffer's px, z: field strength 0..1, w: field radius px
 out vec4 o;
 
@@ -146,8 +146,12 @@ void main() {
     // distance across the screen from the brain's middle (depth ignored), so each beat reads as a ring
     // travelling out over the surface to the edges instead of every point lighting at once
     vec3 v = hp - uPulseFrom;
-    float rr = length(v - uF * dot(v, uF)) + bend * .2;
-    float front = uBeat * .85;
+    float rr = length(v - uF * dot(v, uF));
+    // sliced: distance back from the cut plane, so the wave starts at the cut's rim and runs out over the shell
+    if (uPulseCut > .5) rr = uPl.w - dot(hp, uPl.xyz);
+    rr += bend * .2;
+    // reaches the brain's edge about halfway through, when the letters and everything else kick
+    float front = uBeat * .95;
     float band = exp(-pow((rr - front) / .045, 2.));
     // a soft wake just behind the front so it reads as a wave, not a line
     float tail = smoothstep(front - .16, front, rr) * step(rr, front) * .35;
@@ -166,9 +170,6 @@ void main() {
     float rnd = fract(sin(dot(gl_FragCoord.xy + uSeed, vec2(12.9898, 78.233))) * 43758.5453);
     th = mix(rnd, th, uSettle * uSettle);
   }
-  // a few dots keep quietly re-rolling, so a settled brain never looks frozen
-  if (uDrift.y > 0. && fract(sin(dot(gl_FragCoord.xy, vec2(39.3468, 11.1353)) + uDrift.x * 7.13) * 43758.5453) < uDrift.y)
-    th = fract(sin(dot(gl_FragCoord.xy + uDrift.x, vec2(26.651, 91.237))) * 24634.6345);
   // r: dithered ink bit, g: raw ink density for the ascii wake, a: hit
   o = vec4(dens > th ? 1. : 0., clamp(dens, 0., 1.), 0., 1.);
 }`;
@@ -177,7 +178,7 @@ void main() {
 export const compositeFragment = `#version 300 es
 precision highp float;
 uniform sampler2D uBrain, uField, uName, uGapField, uWake, uGlyphs;
-uniform vec3 uInk, uPaper, uAcc;
+uniform vec3 uInk, uPaper;
 uniform vec2 uRes, uBrainRes;
 uniform float uLens, uGapLevel, uNameOpacity, uFringe, uDpr, uCell, uPull, uGlyphN, uNameWake;
 uniform vec2 uBoot; // x: how far the ascii brain has typed in, y: how much of it is still ascii
@@ -190,10 +191,6 @@ uniform vec2 uFlood;
 uniform vec3 uInkOld, uPaperOld;
 // which theme the brain buffer was drawn in, and which theme each side of the flood is
 uniform float uBufDark, uNewDark, uOldDark;
-// where the cut plane crosses the name: camera axes, view scale, plane, on/off
-uniform vec3 uCR, uCU;
-uniform vec4 uCPl;
-uniform float uCScale, uCutLine;
 out vec4 o;
 
 float hash(vec2 c) { return fract(sin(dot(c, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -398,19 +395,6 @@ void main() {
   a *= (1. - smoothstep(uGapLevel * .7, uGapLevel, gp)) * uNameOpacity;
   o = vec4(mix(PAPER, INK, a), 1.);
 
-  // where the cut plane slices through the name, a hairline of accent across the letters
-  if (uCutLine > 0.) {
-    float aspect = uRes.x / uRes.y;
-    float ux = (uv.x * 2. - 1.) * aspect, uy = uv.y * 2. - 1.;
-    vec3 p = (uCR * ux + uCU * uy) * uCScale;
-    float gr = length(vec2(dot(uCR, uCPl.xyz), dot(uCU, uCPl.xyz)));
-    // a plane facing the screen has no line to draw
-    if (gr > .15) {
-      float px = abs(dot(p, uCPl.xyz) - uCPl.w) / (uCScale * gr * 2. / uRes.y);
-      float line = (1. - smoothstep(.6 * uDpr, 1.4 * uDpr, px)) * a.g * uCutLine;
-      o.rgb = mix(o.rgb, uAcc, line);
-    }
-  }
 }`;
 
 // cursor wake: r = strength, gb = motion direction. decays each frame, stamped along the cursor's path

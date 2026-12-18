@@ -23,7 +23,7 @@
 		type Mode,
 		type Volume
 	} from './view';
-	import { heart, beatPhase, beatEnvelope, holdBeats } from './heart.svelte';
+	import { heart, beatPhase, beatEnvelope, beatPeakMs, holdBeats } from './heart.svelte';
 	import Rolling from './Rolling.svelte';
 	import { report, watchErrors } from '../report';
 	import { replaceState } from '$app/navigation';
@@ -59,17 +59,14 @@
 	const FLINCH_MS = 420; // ...and the gap around the brain briefly opens and closes
 	const FLINCH = 0.45; // how much the gap opens
 	const LEAN_EASE_MS = 200; // letters swelling toward the cursor
-	const BREATH_K = 0.006; // the cut nudges this deep (about half a slice) on each heartbeat
-	const DRIFT_TICK_MS = 180; // every tick a few dots re-roll, so a still brain never looks frozen
-	const DRIFT_SHARE = 0.015; // ...this share of them
+	const BREATH_K = 0.0025; // the cut nudges this deep (a fraction of a slice) on each heartbeat
 	const HOLD_MS = 300; // press and hold on the brain this long and it starts scanning through
 	const SCAN_SPEED = 0.00035; // cut depth per ms while scanning
 	const SCAN_RETURN_MS = 650; // letting go springs the cut back
-	const NAME_CUT_LINE = true; // a hairline of accent where the cut plane crosses the name (easy to turn off)
 	const SPIN_FULL = 1.6; // drag speed (px per ms) where the rim is fully ascii
 	const SPIN_DECAY_MS = 160;
-	const OVER_MAX = 0.08; // how far past the cut's ends you can push, in cut depth
-	const SQUASH = 1.6; // overscroll to squash
+	const OVER_MAX = 0.06; // how far past the cut's ends you can push, in cut depth
+	const SQUASH = 0.55; // overscroll to squash, kept gentle
 	const OVER_HZ = 4.2; // overscroll spring
 	const OVER_DAMP = 0.42;
 	const FLOOD_MS = 900; // theme switch spreading out from the brain
@@ -213,9 +210,13 @@
 		// track each beat
 		void heart.lastBeat;
 		if (!iconLink || !iconBeat || !heart.on) return;
-		iconLink.href = iconBeat;
+		// blink at the shared peak, when the wave reaches the brain's edge
 		clearTimeout(iconTimer);
-		iconTimer = window.setTimeout(() => iconLink && (iconLink.href = iconBase), 220);
+		iconTimer = window.setTimeout(() => {
+			if (!iconLink) return;
+			iconLink.href = iconBeat;
+			iconTimer = window.setTimeout(() => iconLink && (iconLink.href = iconBase), 200);
+		}, beatPeakMs());
 	});
 
 	// redraw when the theme or mode flips
@@ -837,12 +838,10 @@
 			// brain, dithered, into its low-res target. skipped when only the wake moved
 			const dark = theme.current === 'dark' ? 1 : 0;
 			const fieldKey = force > 0.001 && hover.b ? [force.toFixed(3), ...hover.b] : 0;
-			const driftSeed = !reduced && !booting ? Math.floor(now / DRIFT_TICK_MS) : 0;
 			const bk = [
 				yaw,
 				pitch,
 				kd,
-				driftSeed,
 				over.toFixed(4),
 				...pl.n,
 				brainW,
@@ -865,7 +864,6 @@
 				gl!.uniform1f(main.u('uSettle'), settle);
 				// the scatter only reshuffles as the cut moves, so a slowing cut calms instead of flickering
 				gl!.uniform1f(main.u('uSeed'), Math.floor((k + morphT) * 900) % 97);
-				gl!.uniform2f(main.u('uDrift'), driftSeed % 997, driftSeed ? DRIFT_SHARE : 0);
 				bufDark = dark;
 				if (hover.b && force > 0.001)
 					gl!.uniform4f(
@@ -877,6 +875,7 @@
 					);
 				else gl!.uniform4f(main.u('uCursor'), 0, 0, 0, 1);
 				gl!.uniform3fv(main.u('uPulseFrom'), [0, 0, 0]);
+				gl!.uniform1f(main.u('uPulseCut'), k > 0.02 && k < 0.98 ? 1 : 0);
 				if (probe && probePh <= 1) gl!.uniform4f(main.u('uProbe'), ...probe.p, probePh);
 				else gl!.uniform4f(main.u('uProbe'), 0, 0, 0, -1);
 				gl!.drawArrays(gl!.TRIANGLES, 0, 3);
@@ -905,13 +904,6 @@
 			gl!.uniform1f(comp.u('uDpr'), dpr);
 			gl!.uniform2f(comp.u('uBrainRes'), brainW, brainH);
 			gl!.uniform3f(comp.u('uSpin'), spin.x, spin.y, reduced ? 0 : spin.a);
-			// where the cut crosses the name
-			gl!.uniform3fv(comp.u('uCR'), cam.r);
-			gl!.uniform3fv(comp.u('uCU'), cam.u);
-			gl!.uniform1f(comp.u('uCScale'), viewScale());
-			gl!.uniform4f(comp.u('uCPl'), pl.n[0], pl.n[1], pl.n[2], pl.d);
-			gl!.uniform1f(comp.u('uCutLine'), NAME_CUT_LINE && !booting && k > 0.01 && k < 0.99 ? 1 : 0);
-			gl!.uniform3fv(comp.u('uAcc'), hex(cssVar('--acc')));
 			// theme flood: new palette inside the front, old outside
 			if (flood) {
 				const ft = clamp((now - flood.t0) / FLOOD_MS, 0, 1);
@@ -1077,13 +1069,6 @@
 				if (Math.abs(wantField - force) <= 0.001) force = wantField;
 				dirty = true;
 			}
-			// a few dots re-roll each drift tick
-			if (
-				!reduced &&
-				!booting &&
-				Math.floor(now / DRIFT_TICK_MS) !== Math.floor((now - dt) / DRIFT_TICK_MS)
-			)
-				dirty = true;
 			// press and hold: after a moment the cut scans through on its own, bouncing off the ends
 			if (hold && !hold.active && now - hold.t0 > HOLD_MS) {
 				hold.active = true;
@@ -1147,7 +1132,15 @@
 			}
 			// no pulses until the boot is done
 			const beat = booting ? -1 : beatPhase(now);
-			if (beat >= 0 || lastBeat >= 0 || now < hover.until || impact || brush.p) dirty = true;
+			if (
+				beat >= 0 ||
+				lastBeat >= 0 ||
+				beatEnvelope(now) > 0 ||
+				now < hover.until ||
+				impact ||
+				brush.p
+			)
+				dirty = true;
 			lastBeat = beat;
 			// only ambient motion (sway, pulse, boot)? then a lower frame rate is plenty
 			const ambient = !hover.b && !drag && !pinch && kVel === 0 && !probe && !impact;
@@ -1603,7 +1596,12 @@
 					}}
 				>
 					{#key heart.lastBeat}
-						<span class="dot" class:beat={heart.on} aria-hidden="true"></span>
+						<span
+							class="dot"
+							class:beat={heart.on}
+							style:animation-delay="{Math.max(0, beatPeakMs() - 80)}ms"
+							aria-hidden="true"
+						></span>
 					{/key}
 					<span class="num"><Rolling value={heart.bpm} dir={heart.trend} /></span>
 					<span class="unit">bpm</span>
